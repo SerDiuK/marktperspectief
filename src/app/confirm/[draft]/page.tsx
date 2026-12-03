@@ -40,7 +40,11 @@ async function Draft({ params }: Pick<PageProps<"/confirm/[draft]">, "params">) 
     return (
         <>
             <DraftDetails entry={draft.entry} instrument={draft.instrument} preview={draft.preview} />
-            <ConfirmForm draftId={draftId} />
+            {draft.error ? (
+                <p className="text-sm text-destructive">{draft.error}</p>
+            ) : (
+                <ConfirmForm draftId={draftId} />
+            )}
         </>
     );
 }

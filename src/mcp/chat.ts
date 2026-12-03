@@ -197,12 +197,18 @@ export async function readDraft(db: Db, draftId: string, now: Date) {
               .where(eq(instruments.id, (await isinIndex(db)).get(isin) ?? ""))
         : [];
 
-    return {
-        saved: false as const,
-        entry,
-        instrument: instrument?.name ?? isin,
-        preview: entry.chat === "add" && instrument ? await previewTrade(db, entry.trade, instrument) : undefined,
-    };
+    let preview: Awaited<ReturnType<typeof previewTrade>> | undefined;
+    let error: string | undefined;
+
+    if (entry.chat === "add" && instrument) {
+        try {
+            preview = await previewTrade(db, entry.trade, instrument);
+        } catch (refusal) {
+            error = refusal instanceof Error ? refusal.message : String(refusal);
+        }
+    }
+
+    return { saved: false as const, entry, instrument: instrument?.name ?? isin, preview, error };
 }
 
 export async function confirmDraft(db: Db, draftId: string, now: Date) {

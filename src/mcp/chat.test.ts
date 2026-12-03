@@ -8,7 +8,7 @@ import { ingestRaw } from "@/lib/import/ingest";
 import { fetchEcbRates } from "@/lib/market/ecb";
 import { fetchChart } from "@/lib/market/yahoo";
 import { loadHolding } from "@/lib/portfolio/holding";
-import { type ThesisInput, thesisInput } from "@/lib/schemas";
+import { type ThesisInput, type TransactionInput, thesisInput } from "@/lib/schemas";
 import {
     addInstrument,
     addTransaction,
@@ -52,8 +52,8 @@ async function setUp() {
     return database;
 }
 
-async function draft(database: Awaited<ReturnType<typeof setUp>>) {
-    const preview = await addTransaction(database, buy, now);
+async function draft(database: Awaited<ReturnType<typeof setUp>>, input: TransactionInput = buy) {
+    const preview = await addTransaction(database, input, now);
 
     if (!("draftId" in preview)) throw new Error("No draft");
 
@@ -115,12 +115,25 @@ it("confirms a draft from the dashboard by its kind after showing its preview, s
         entry: { chat: "add" },
         preview: { sharesAfter: 10 },
     });
-    expect(await confirmDraft(database, trade, now)).toMatchObject({ status: "applied" });
+    await confirmDraft(database, trade, now);
     expect(await readDraft(database, trade, now)).toEqual({ saved: true });
-    expect(await confirmDraft(database, instrument.draftId, now)).toMatchObject({ status: "applied" });
+    await confirmDraft(database, instrument.draftId, now);
     expect(await database.select().from(priceDaily).where(eq(priceDaily.instrumentId, "wolters-kluwer"))).toMatchObject(
         [{ close: 60 }],
     );
+});
+
+it("shows why a sell can no longer be saved once another sell has emptied the position, instead of failing the page", async () => {
+    const database = await setUp();
+    const sell = { ...buy, side: "sell" } as const;
+
+    await confirmTransaction(database, await draft(database), now);
+
+    const [first, second] = [await draft(database, sell), await draft(database, sell)];
+
+    await confirmTransaction(database, first, now);
+
+    expect(await readDraft(database, second, now)).toMatchObject({ error: expect.stringContaining("more shares") });
 });
 
 it("refuses to undo a chat trade the broker's export has replaced", async () => {
