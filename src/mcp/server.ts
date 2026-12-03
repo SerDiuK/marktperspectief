@@ -28,7 +28,6 @@ const forCard = (value: Record<string, unknown>) => ({ ...json(value), structure
 const withCard = { ui: { resourceUri: draftCardUri } };
 
 export function buildServer(db: Db, { modelConfirms = false, now = () => new Date() } = {}) {
-    // Where no card shows, as in a Claude project, the link opens the same Confirm button in the dashboard.
     const preview = (kind: string, result: Record<string, unknown>) =>
         forCard({
             kind,

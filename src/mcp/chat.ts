@@ -9,6 +9,7 @@ import { held, replay } from "@/lib/engine/ledger";
 import { fromMicro, toCents, toMicro } from "@/lib/engine/money";
 import { ingestRaw } from "@/lib/import/ingest";
 import { isinIndex } from "@/lib/import/instruments";
+import { syncMarketData } from "@/lib/market/sync";
 import { euroTrades, loadStockDividends, loadToEur } from "@/lib/portfolio/ledger";
 import { refreshDerived } from "@/lib/portfolio/refresh";
 import type { ChatEntry, InstrumentInput, ThesisInput, TransactionInput } from "@/lib/schemas";
@@ -98,56 +99,21 @@ async function openDraft(db: Db, draftId: string, kind: keyof typeof draftNames,
     return draft.entry;
 }
 
-export async function readDraft(db: Db, draftId: string, now: Date) {
-    const draft = await findDraft(db, draftId, now);
+async function findChatTrade(db: Db, draftId: string) {
+    const [row] = await db
+        .select()
+        .from(transactions)
+        .where(and(eq(transactions.source, "chat"), eq(transactions.externalKey, draftId)));
 
-    if (!draft) return undefined;
-
-    const { parsed: entry, expiresAt } = draft;
-    const isin = entry.chat === "add" ? entry.trade.isin : entry.chat === "thesis" ? entry.thesis.isin : undefined;
-    const [instrument] = isin
-        ? await db
-              .select({ name: instruments.name })
-              .from(instruments)
-              .where(eq(instruments.id, (await isinIndex(db)).get(isin) ?? ""))
-        : [];
-
-    return { entry, expiresAt, instrument: instrument?.name ?? isin };
+    return row;
 }
 
-export async function confirmDraft(db: Db, draftId: string, now: Date) {
-    const kind = (await findDraft(db, draftId, now))?.parsed.chat;
-
-    if (kind === "add") return confirmTransaction(db, draftId, now);
-    if (kind === "thesis") return confirmThesis(db, draftId, now);
-    if (kind === "instruments") return confirmInstrument(db, draftId, now);
-
-    throw new Error(noDraft);
-}
-
-export async function addTransaction(db: Db, input: TransactionInput, now: Date) {
-    const match = await findInstrument(db, input.instrument);
-
-    if ("candidates" in match) return match;
-
-    const { instrument } = match;
-    const tradeDate = input.tradeDate ?? ownerDate(now);
-
-    if (tradeDate > ownerDate(now)) {
-        throw new Error(`${tradeDate} is in the future`);
-    }
-
-    const trade = {
-        broker: input.broker,
-        isin: instrument.isin,
-        side: input.side,
-        tradeDate,
-        quantity: input.quantity,
-        price: input.price,
-        currency: instrument.currency,
-        feesEur: input.feesEur,
-    };
-
+async function previewTrade(
+    db: Db,
+    trade: Extract<ChatEntry, { chat: "add" }>["trade"],
+    instrument: { id: string; name: string },
+) {
+    const { tradeDate } = trade;
     const [trades, stockDividends, toEur, [close]] = await Promise.all([
         getEffectiveTrades(db),
         loadStockDividends(db),
@@ -205,19 +171,87 @@ export async function addTransaction(db: Db, input: TransactionInput, now: Date)
         );
     }
 
-    const draftId = randomUUID();
-    const expiresAt = await saveDraft(db, { chat: "add", draftId, trade }, now);
     const book = books.get(instrument.id);
 
     return {
-        draftId,
-        expiresAt,
-        instrument: instrument.name,
-        ...trade,
         totalEur: Math.round(totalEur * 100) / 100,
         sharesAfter: book ? fromMicro(held(book)) : 0,
         warnings,
     };
+}
+
+export async function readDraft(db: Db, draftId: string, now: Date) {
+    const draft = await findDraft(db, draftId, now);
+
+    if (!draft) return undefined;
+
+    const { parsed: entry } = draft;
+
+    if (entry.chat === "add" && (await findChatTrade(db, draftId))) return { saved: true as const };
+
+    const isin = entry.chat === "add" ? entry.trade.isin : entry.chat === "thesis" ? entry.thesis.isin : undefined;
+    const [instrument] = isin
+        ? await db
+              .select()
+              .from(instruments)
+              .where(eq(instruments.id, (await isinIndex(db)).get(isin) ?? ""))
+        : [];
+
+    return {
+        saved: false as const,
+        entry,
+        instrument: instrument?.name ?? isin,
+        preview: entry.chat === "add" && instrument ? await previewTrade(db, entry.trade, instrument) : undefined,
+    };
+}
+
+export async function confirmDraft(db: Db, draftId: string, now: Date) {
+    const kind = (await findDraft(db, draftId, now))?.parsed.chat;
+
+    if (kind === "add") return confirmTransaction(db, draftId, now);
+    if (kind === "thesis") return confirmThesis(db, draftId, now);
+
+    if (kind === "instruments") {
+        const result = await confirmInstrument(db, draftId, now);
+
+        if (result.status === "applied") {
+            await syncMarketData(db);
+            await refreshDerived(db, ownerDate(now));
+        }
+
+        return result;
+    }
+
+    throw new Error(noDraft);
+}
+
+export async function addTransaction(db: Db, input: TransactionInput, now: Date) {
+    const match = await findInstrument(db, input.instrument);
+
+    if ("candidates" in match) return match;
+
+    const { instrument } = match;
+    const tradeDate = input.tradeDate ?? ownerDate(now);
+
+    if (tradeDate > ownerDate(now)) {
+        throw new Error(`${tradeDate} is in the future`);
+    }
+
+    const trade = {
+        broker: input.broker,
+        isin: instrument.isin,
+        side: input.side,
+        tradeDate,
+        quantity: input.quantity,
+        price: input.price,
+        currency: instrument.currency,
+        feesEur: input.feesEur,
+    };
+    const preview = await previewTrade(db, trade, instrument);
+    const draftId = randomUUID();
+    const expiresAt = await saveDraft(db, { chat: "add", draftId, trade }, now);
+
+    return { draftId, expiresAt, instrument: instrument.name, ...trade, ...preview };
 }
 
 export async function confirmTransaction(db: Db, draftId: string, now: Date) {
@@ -225,10 +259,7 @@ export async function confirmTransaction(db: Db, draftId: string, now: Date) {
 }
 
 export async function undoChatTransaction(db: Db, draftId: string, now: Date) {
-    const [row] = await db
-        .select()
-        .from(transactions)
-        .where(and(eq(transactions.source, "chat"), eq(transactions.externalKey, draftId)));
+    const row = await findChatTrade(db, draftId);
 
     if (!row) throw new Error("No chat trade has that id");
 

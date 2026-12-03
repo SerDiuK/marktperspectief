@@ -11,11 +11,11 @@ export async function confirm(draftId: string) {
     try {
         const { status, report } = await confirmDraft(db, draftId, new Date());
 
-        if (status === "applied") return "Saved.";
-        if (status === "duplicate") return "Already saved.";
+        if (status === "applied") return { saved: true, message: "Saved." };
+        if (status === "duplicate") return { saved: true, message: "Already saved." };
 
-        return report.errors[0] ?? "Not saved.";
+        return { saved: false, message: ["Not saved.", ...report.errors].join(" ") };
     } catch (error) {
-        return error instanceof Error ? error.message : String(error);
+        return { saved: false, message: error instanceof Error ? error.message : String(error) };
     }
 }

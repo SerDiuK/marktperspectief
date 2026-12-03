@@ -1,4 +1,5 @@
 import { Money } from "@/components/money";
+import { SectionHeading } from "@/components/section-heading";
 import { HoldingType } from "@/features/portfolio/holding-type";
 import { formatDate, formatEur, formatPrice, formatShares } from "@/lib/format";
 import type { ChatEntry } from "@/lib/schemas";
@@ -18,24 +19,46 @@ function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
     );
 }
 
-export function DraftDetails({ entry, instrument }: { entry: ChatEntry; instrument?: string }) {
+export function DraftDetails({
+    entry,
+    instrument,
+    preview,
+}: {
+    entry: ChatEntry;
+    instrument?: string;
+    preview?: { totalEur: number; sharesAfter: number; warnings: string[] };
+}) {
     if (entry.chat === "add") {
         const { trade } = entry;
 
         return (
             <>
-                <p className="type-label">
-                    {trade.side === "buy" ? "Buy" : "Sell"} · {brokers[trade.broker]}
-                </p>
-                <h1 className="type-section">{instrument}</h1>
+                <SectionHeading as="h1" label={`${trade.side === "buy" ? "Buy" : "Sell"} · ${brokers[trade.broker]}`}>
+                    {instrument}
+                </SectionHeading>
                 <Rows
                     rows={[
                         ["Date", formatDate(trade.tradeDate)],
                         ["Shares", formatShares(trade.quantity)],
                         ["Price", formatPrice(trade.price, trade.currency)],
                         ["Fees", <Money key="fees">{formatEur(trade.feesEur)}</Money>],
+                        ...(preview
+                            ? ([
+                                  ["Total", <Money key="total">{formatEur(preview.totalEur)}</Money>],
+                                  ["Shares after", formatShares(preview.sharesAfter)],
+                              ] satisfies [string, React.ReactNode][])
+                            : []),
                     ]}
                 />
+                {preview && preview.warnings.length > 0 && (
+                    <ul className="flex flex-col gap-1 text-sm">
+                        {preview.warnings.map((warning) => (
+                            <li key={warning} className="border-l-2 border-current pl-2">
+                                {warning}
+                            </li>
+                        ))}
+                    </ul>
+                )}
             </>
         );
     }
@@ -45,8 +68,9 @@ export function DraftDetails({ entry, instrument }: { entry: ChatEntry; instrume
 
         return (
             <>
-                <HoldingType type={thesis.type} />
-                <h1 className="type-section">{instrument}</h1>
+                <SectionHeading as="h1" label={<HoldingType type={thesis.type} />}>
+                    {instrument}
+                </SectionHeading>
                 {thesis.pillars.length > 0 && (
                     <ol className="flex list-decimal flex-col gap-2 pl-5 text-sm">
                         {thesis.pillars.map((pillar) => (
@@ -64,9 +88,10 @@ export function DraftDetails({ entry, instrument }: { entry: ChatEntry; instrume
 
     if (entry.chat === "instruments") {
         return entry.instruments.map((added) => (
-            <div key={added.id} className="flex flex-col gap-3">
-                <p className="type-label">New instrument</p>
-                <h1 className="type-section">{added.name}</h1>
+            <div key={added.id} className="flex flex-col gap-4">
+                <SectionHeading as="h1" label="New instrument">
+                    {added.name}
+                </SectionHeading>
                 <Rows
                     rows={[
                         ["ISIN", added.isin],

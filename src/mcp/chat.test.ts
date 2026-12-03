@@ -1,9 +1,12 @@
+import { eq } from "drizzle-orm";
 import { afterEach, expect, it, vi } from "vitest";
 import { getEffectiveTrades } from "@/db/ledger";
 import { priceDaily, theses, transactions } from "@/db/schema";
 import { freshDb } from "@/db/test-db";
 import { instrumentsFile } from "@/lib/demo/marker";
 import { ingestRaw } from "@/lib/import/ingest";
+import { fetchEcbRates } from "@/lib/market/ecb";
+import { fetchChart } from "@/lib/market/yahoo";
 import { loadHolding } from "@/lib/portfolio/holding";
 import { type ThesisInput, thesisInput } from "@/lib/schemas";
 import {
@@ -19,6 +22,8 @@ import {
 } from "./chat";
 
 vi.mock("@/lib/import/raw-store", () => ({ putRaw: vi.fn() }));
+vi.mock("@/lib/market/yahoo", () => ({ fetchChart: vi.fn() }));
+vi.mock("@/lib/market/ecb", () => ({ fetchEcbRates: vi.fn() }));
 
 afterEach(() => {
     vi.unstubAllEnvs();
@@ -93,15 +98,29 @@ it("records a confirmed draft once and undoes it, and refuses a draft older than
     await expect(confirmTransaction(database, stale, later)).rejects.toThrow("No open draft");
 });
 
-it("confirms a draft from the dashboard by its kind, after showing it with its instrument's name", async () => {
+it("confirms a draft from the dashboard by its kind after showing its preview, shows a saved trade as saved, and fetches a new instrument's prices", async () => {
     const database = await setUp();
     const trade = await draft(database);
     const instrument = await addInstrument(database, wolters, now);
 
-    expect(await readDraft(database, trade, now)).toMatchObject({ instrument: "Exor", entry: { chat: "add" } });
+    vi.mocked(fetchChart).mockResolvedValue({
+        currency: "EUR",
+        closes: [{ date: "2026-10-29", close: 60 }],
+        dividends: [],
+    });
+    vi.mocked(fetchEcbRates).mockResolvedValue([]);
+
+    expect(await readDraft(database, trade, now)).toMatchObject({
+        instrument: "Exor",
+        entry: { chat: "add" },
+        preview: { sharesAfter: 10 },
+    });
     expect(await confirmDraft(database, trade, now)).toMatchObject({ status: "applied" });
+    expect(await readDraft(database, trade, now)).toEqual({ saved: true });
     expect(await confirmDraft(database, instrument.draftId, now)).toMatchObject({ status: "applied" });
-    expect(await getEffectiveTrades(database)).toHaveLength(1);
+    expect(await database.select().from(priceDaily).where(eq(priceDaily.instrumentId, "wolters-kluwer"))).toMatchObject(
+        [{ close: 60 }],
+    );
 });
 
 it("refuses to undo a chat trade the broker's export has replaced", async () => {

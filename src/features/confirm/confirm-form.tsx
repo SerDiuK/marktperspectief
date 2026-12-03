@@ -9,8 +9,8 @@ export function ConfirmForm({ draftId }: { draftId: string }) {
 
     if (outcome) {
         return (
-            <p role="status" className="text-sm">
-                {outcome}
+            <p role="status" className={outcome.saved ? "text-sm" : "text-sm text-destructive"}>
+                {outcome.message}
             </p>
         );
     }

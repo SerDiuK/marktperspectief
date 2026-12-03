@@ -13,7 +13,7 @@ export default function ConfirmPage({ params }: PageProps<"/confirm/[draft]">) {
         <>
             <SiteHeader />
             <main className="mx-auto w-full max-w-300 px-4 py-9 md:px-10">
-                <div className="flex max-w-md flex-col gap-4 border-t-2 border-foreground pt-3.5">
+                <div className="flex max-w-md flex-col gap-4">
                     <Suspense fallback={<p className="type-label">Loading…</p>}>
                         <Draft params={params} />
                     </Suspense>
@@ -29,13 +29,17 @@ async function Draft({ params }: Pick<PageProps<"/confirm/[draft]">, "params">) 
     const { draft: draftId } = await params;
     const draft = await readDraft(db, draftId, new Date());
 
-    if (!draft) {
-        return <p className="text-sm">This draft has expired. Ask Claude for a new one.</p>;
+    if (!draft || draft.saved) {
+        return (
+            <p className="border-t-2 border-foreground pt-3.5 text-sm">
+                {draft ? "Already saved." : "This draft has expired. Ask Claude for a new one."}
+            </p>
+        );
     }
 
     return (
         <>
-            <DraftDetails entry={draft.entry} instrument={draft.instrument} />
+            <DraftDetails entry={draft.entry} instrument={draft.instrument} preview={draft.preview} />
             <ConfirmForm draftId={draftId} />
         </>
     );

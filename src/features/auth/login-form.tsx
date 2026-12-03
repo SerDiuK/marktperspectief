@@ -5,6 +5,7 @@ import { Suspense, useCallback, useState } from "react";
 import { Button } from "@/components/button";
 import { Input } from "@/components/input";
 import { authClient } from "@/lib/auth-client";
+import { returnPath } from "./return-path";
 
 function SetupForm({ onRegister }: { onRegister: (setupToken: string) => void }) {
     const [setupToken, setSetupToken] = useState("");
@@ -36,13 +37,6 @@ function SetupForm({ onRegister }: { onRegister: (setupToken: string) => void })
     );
 }
 
-// Only a path on this site, so a crafted link can't send the owner elsewhere after signing in.
-function afterSignIn() {
-    const next = new URLSearchParams(window.location.search).get("next");
-
-    return next && /^\/(?![/\\])/.test(next) ? next : "/";
-}
-
 export function LoginForm({ demo }: { demo: boolean }) {
     const router = useRouter();
     const [error, setError] = useState<string>();
@@ -53,7 +47,7 @@ export function LoginForm({ demo }: { demo: boolean }) {
         const { data, error } = await authClient.signIn.passkey();
 
         if (error) return setError(error.message);
-        if (!("redirect" in data)) router.replace(afterSignIn());
+        if (!("redirect" in data)) router.replace(returnPath(window.location.search, window.location.origin));
     }, [router]);
 
     const enterDemo = useCallback(async () => {
@@ -62,7 +56,7 @@ export function LoginForm({ demo }: { demo: boolean }) {
         const { data, error } = await authClient.$fetch<{ ok: true }>("/demo/sign-in", { method: "POST", body: {} });
 
         if (error) return setError(error.message);
-        if (!("redirect" in data)) router.replace(afterSignIn());
+        if (!("redirect" in data)) router.replace(returnPath(window.location.search, window.location.origin));
     }, [router]);
 
     const registerPasskey = useCallback(
