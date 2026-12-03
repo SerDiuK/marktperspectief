@@ -60,7 +60,9 @@ it("keeps the confirm tools from the model and saves a trade, then a thesis, onl
         add_transaction: { resourceUri: draftCardUri },
         propose_thesis: { resourceUri: draftCardUri },
         add_instrument: { resourceUri: draftCardUri },
+        add_put: { resourceUri: draftCardUri },
         confirm_transaction: { visibility: ["app"] },
+        confirm_put: { visibility: ["app"] },
         confirm_thesis: { visibility: ["app"] },
         confirm_instrument: { visibility: ["app"] },
     });

@@ -157,6 +157,8 @@ export function parseDegiroTransactions(text: string): ParseResult {
 
         result.puts.push({
             ...put,
+            isin: null,
+            source: "degiro",
             broker: "degiro",
             externalKey: putKey(rowKey(row)),
             tradeDate: row.date,

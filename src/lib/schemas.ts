@@ -10,6 +10,8 @@ const price = z.number().positive();
 const feesEur = z.number().nonnegative();
 const currency = z.enum(currencies);
 const draftId = z.uuid();
+const putSide = z.enum(["sell", "buy", "expired", "assigned"]);
+const contracts = z.number().int().positive();
 const slug = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
 
 // ISO 6166: letters become 10–35, then the Luhn check runs over the digits.
@@ -70,6 +72,21 @@ export const chatEntry = z.discriminatedUnion("chat", [
             quantity,
             price,
             currency,
+            feesEur,
+        }),
+    }),
+    z.object({
+        chat: z.literal("put"),
+        draftId,
+        put: z.object({
+            broker,
+            isin: z.string(),
+            side: putSide,
+            tradeDate,
+            strike: price,
+            expiry: tradeDate,
+            contracts,
+            premium: z.number().nonnegative(),
             feesEur,
         }),
     }),
@@ -135,5 +152,32 @@ export const instrumentInput = z.object({
 });
 
 export type InstrumentInput = z.infer<typeof instrumentInput>;
+
+export const putInput = z
+    .object({
+        instrument: instrument.describe(
+            "The underlying: its ISIN, its Yahoo symbol (HEIA.AS or HEIA), DEGIRO's option code (HEI) or part of its name",
+        ),
+        broker,
+        side: putSide.describe(
+            "sell opens the put, buy buys it back, expired closes it worthless at expiry, assigned closes it with a buy of 100 shares a contract at the strike",
+        ),
+        tradeDate: tradeDate.optional().describe("YYYY-MM-DD; today in Madrid when left out"),
+        strike: price.describe("In euros"),
+        expiry: tradeDate.describe("YYYY-MM-DD, as in DEGIRO's 19MAR27"),
+        contracts,
+        premium: z
+            .number()
+            .positive()
+            .optional()
+            .describe("Per share in euros, as DEGIRO shows it (2.20 for €220 a contract); a sell or buy needs it"),
+        feesEur: feesEur.default(0),
+    })
+    .refine(
+        ({ side, premium }) => (side === "sell" || side === "buy") === (premium !== undefined),
+        "A sell or buy needs its premium per share, and an expiry or assignment has none",
+    );
+
+export type PutInput = z.infer<typeof putInput>;
 
 export const draftInput = z.object({ draftId });

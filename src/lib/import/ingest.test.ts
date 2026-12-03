@@ -305,6 +305,46 @@ it("refuses an export that covers a chat trade's date, rows it already added inc
     expect(result.report.errors).toEqual([expect.stringContaining(draftId)]);
 });
 
+it("replaces a chat put with DEGIRO's row for it, and refuses an export that covers a chat put without one", async () => {
+    const db = await freshDb();
+    const sold =
+        '06-02-2024,15:14,HEI P18.00 15MAR24,NLEN00000002,LFF,XEUE,-1,"1,5500",EUR,"155,00",EUR,"155,00","0,0000","0,00","-0,75","154,25",order-3';
+    const chatPut = (draftId: string, tradeDate: string, premium = 1.55) => ({
+        name: `${draftId}.put.json`,
+        bytes: new TextEncoder().encode(
+            JSON.stringify({
+                chat: "put",
+                draftId,
+                put: {
+                    broker: "degiro",
+                    isin: "NL0000009165",
+                    side: "sell",
+                    tradeDate,
+                    strike: 18,
+                    expiry: "2024-03-15",
+                    contracts: 1,
+                    premium,
+                    feesEur: 0.75,
+                },
+            }),
+        ),
+        chat: true,
+    });
+    const matched = "44444444-4444-4444-8444-444444444444";
+    const stale = "55555555-5555-4555-8555-555555555555";
+
+    await ingestRaw(db, chatPut(matched, "2024-02-06"));
+
+    expect((await ingestRaw(db, degiro([sold]))).report.rows.reconciled).toBe(1);
+    expect((await loadLedger(db)).eurPuts).toHaveLength(1);
+
+    await ingestRaw(db, chatPut(stale, "2024-02-01", 2.5));
+
+    const covering = await ingestRaw(db, degiro([sold.replace("06-02-2024", "01-02-2024"), sold]));
+
+    expect(covering.report.errors).toEqual([expect.stringContaining(stale)]);
+});
+
 it("rebuilds the ledger from production's files alone, instruments first, then oldest upload first, retrying a file that needs a later one", async () => {
     const db = await freshDb();
 

@@ -41,6 +41,7 @@ it("prices a holding at its last close and that day's rate, averages it before f
         feesEur: 2,
     });
     await db.insert(optionTrades).values({
+        source: "degiro",
         broker: "degiro",
         externalKey: "heineken-put",
         rawImportId,
@@ -247,6 +248,7 @@ it("nets every kind of flow into the invested line, so its gap to the value grow
     ]);
 
     const put = {
+        source: "degiro",
         broker: "degiro",
         rawImportId,
         instrumentId: "heineken",
@@ -358,6 +360,7 @@ it("gives a portfolio that only holds the Stoxx 600 ETF and takes its dividend o
 it("pays a put's buyback in with its fees, and nets it from the premium", async () => {
     const db = await freshDb();
     const put = {
+        source: "degiro",
         broker: "degiro",
         rawImportId: await insertRawImport(db),
         instrumentId: "heineken",

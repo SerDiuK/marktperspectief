@@ -1,4 +1,4 @@
-import type { transactions } from "@/db/schema";
+import type { optionTrades, transactions } from "@/db/schema";
 import { addDays } from "@/lib/dates";
 
 type Trade = Pick<
@@ -57,7 +57,58 @@ export function planSupersede(chat: Trade[], brokerTrades: Trade[], taken: Set<s
     return plan;
 }
 
-export function unpaired(chat: Trade[], fileTrades: Pick<Trade, "broker" | "tradeDate">[], plan: Map<string, string>) {
+type Put = Pick<
+    typeof optionTrades.$inferInsert,
+    | "source"
+    | "broker"
+    | "externalKey"
+    | "instrumentId"
+    | "strike"
+    | "expiry"
+    | "side"
+    | "tradeDate"
+    | "contracts"
+    | "premium"
+>;
+
+// DEGIRO books each put fill as its own row, so a chat put pairs with one row rather than an order.
+export function planPutSupersede(chat: Put[], brokerPuts: Put[], taken: Set<string>) {
+    const used = new Set(taken);
+    const plan = new Map<string, string>();
+    const byDate = [...chat].sort(
+        (a, b) => a.tradeDate.localeCompare(b.tradeDate) || a.externalKey.localeCompare(b.externalKey),
+    );
+
+    for (const put of byDate) {
+        const [match] = brokerPuts
+            .map((row) => ({ ...row, key: `${row.source}:${row.externalKey}` }))
+            .filter(
+                (row) =>
+                    !used.has(row.key) &&
+                    row.broker === put.broker &&
+                    row.instrumentId === put.instrumentId &&
+                    row.strike === put.strike &&
+                    row.expiry === put.expiry &&
+                    row.side === put.side &&
+                    row.contracts === put.contracts &&
+                    days(row.tradeDate, put.tradeDate) <= 3 &&
+                    (put.premium === 0 ? row.premium === 0 : Math.abs(row.premium / put.premium - 1) <= 0.02),
+            )
+            .sort((a, b) => days(a.tradeDate, put.tradeDate) - days(b.tradeDate, put.tradeDate));
+
+        if (!match) continue;
+        used.add(match.key);
+        plan.set(put.externalKey, match.key);
+    }
+
+    return plan;
+}
+
+export function unpaired<T extends Pick<Trade, "broker" | "tradeDate" | "externalKey">>(
+    chat: T[],
+    fileTrades: Pick<Trade, "broker" | "tradeDate">[],
+    plan: Map<string, string>,
+) {
     const spans = new Map<string, { from: string; to: string }>();
 
     for (const { broker, tradeDate } of fileTrades) {

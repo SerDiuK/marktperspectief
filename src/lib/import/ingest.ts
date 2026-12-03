@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { readSheet } from "read-excel-file/node";
 import type { Db, Tx } from "@/db/connect";
 import { getEffectiveTrades, getPendingChatTrades } from "@/db/ledger";
@@ -30,7 +30,7 @@ import {
 } from "./parsers/degiro";
 import { parseSaxoTransactions, SAXO_TRANSACTIONS_HEADER } from "./parsers/saxo";
 import { getRaw, listRaw, putRaw } from "./raw-store";
-import { planSupersede, unpaired } from "./reconcile";
+import { planPutSupersede, planSupersede, unpaired } from "./reconcile";
 import type { IngestResult, ParseResult, RawKind } from "./types";
 
 const textFormats = [
@@ -147,6 +147,38 @@ async function supersedes(
     };
 }
 
+async function supersedePuts(
+    db: Tx,
+    puts: Parameters<typeof planPutSupersede>[0],
+    covered: Pick<ParseResult["puts"][number], "source" | "broker" | "tradeDate">[],
+) {
+    const [pending, brokerPuts, taken] = await Promise.all([
+        db
+            .select()
+            .from(optionTrades)
+            .where(
+                and(eq(optionTrades.source, "chat"), isNull(optionTrades.voidedAt), isNull(optionTrades.supersededBy)),
+            ),
+        db.select().from(optionTrades).where(ne(optionTrades.source, "chat")),
+        db.select({ row: optionTrades.supersededBy }).from(optionTrades).where(isNotNull(optionTrades.supersededBy)),
+    ]);
+    const chat = [...pending, ...puts.filter(({ source }) => source === "chat")];
+    const plan = planPutSupersede(
+        chat,
+        [...brokerPuts, ...puts.filter(({ source }) => source !== "chat")],
+        new Set(taken.flatMap(({ row }) => (row ? [row] : []))),
+    );
+
+    return {
+        plan,
+        unpaired: unpaired(
+            chat,
+            covered.filter(({ source }) => source !== "chat"),
+            plan,
+        ),
+    };
+}
+
 async function oversold(
     db: Tx,
     added: Pick<
@@ -249,9 +281,13 @@ async function apply(
         else underlyings.set(value, instrumentId);
     }
 
-    const unknown = new Set(rows.flatMap(({ isin }) => (isin !== null && !instrumentIds.has(isin) ? [isin] : [])));
+    const unknown = new Set(
+        [...rows, ...parsed.puts].flatMap(({ isin }) => (isin !== null && !instrumentIds.has(isin) ? [isin] : [])),
+    );
     const unknownCodes = new Set(
-        parsed.puts.flatMap(({ optionCode }) => (underlyings.has(optionCode) ? [] : [optionCode])),
+        parsed.puts.flatMap(({ optionCode }) =>
+            optionCode === null || underlyings.has(optionCode) ? [] : [optionCode],
+        ),
     );
     const parseErrors = [
         ...parsed.errors,
@@ -268,10 +304,10 @@ async function apply(
 
         return id;
     };
-    const underlying = (optionCode: string) => {
-        const id = underlyings.get(optionCode);
+    const underlying = ({ optionCode, isin }: Pick<ParseResult["puts"][number], "optionCode" | "isin">) => {
+        const id = isin === null ? underlyings.get(optionCode ?? "") : instrumentIds.get(isin);
 
-        if (!id) throw new Error(`Unknown option code ${optionCode}`);
+        if (!id) throw new Error(`Unknown underlying ${optionCode ?? isin}`);
 
         return id;
     };
@@ -286,15 +322,29 @@ async function apply(
               ...row,
               instrumentId: instrumentId(isin),
           }));
+    const ledgerPuts = parseErrors.length
+        ? []
+        : newPuts.map(({ optionCode, isin, ...row }) => ({
+              ...row,
+              instrumentId: underlying({ optionCode, isin }),
+          }));
     const { plan: superseded, unpaired: stale } =
         !parseErrors.length && parsed.trades.length
             ? await supersedes(db, ledgerTrades, parsed.trades)
+            : { plan: new Map<string, string>(), unpaired: [] };
+    const { plan: supersededPuts, unpaired: stalePuts } =
+        !parseErrors.length && parsed.puts.length
+            ? await supersedePuts(db, ledgerPuts, parsed.puts)
             : { plan: new Map<string, string>(), unpaired: [] };
     const errors = [
         ...parseErrors,
         ...stale.map(
             ({ side, quantity, instrumentId, tradeDate, externalKey }) =>
                 `The chat ${side} of ${quantity} ${instrumentId} on ${tradeDate} (${externalKey}) matches no order in this file: undo it, then upload the file again`,
+        ),
+        ...stalePuts.map(
+            ({ side, contracts, instrumentId, strike, expiry, tradeDate, externalKey }) =>
+                `The chat put ${side} of ${contracts} ${instrumentId} ${strike} ${expiry} on ${tradeDate} (${externalKey}) matches no row in this file: undo it, then upload the file again`,
         ),
     ];
 
@@ -317,7 +367,7 @@ async function apply(
             theses: newTheses.length,
             instruments: parsed.instruments.length,
             voided: parsed.voids.length,
-            reconciled: superseded.size,
+            reconciled: superseded.size + supersededPuts.size,
             duplicates:
                 rows.length +
                 parsed.puts.length +
@@ -382,6 +432,8 @@ async function apply(
     const rawImportId = sql<number>`(select ${rawImports.id} from ${rawImports} where ${rawImports.sha256} = ${raw.sha256})`;
     const chatTrade = (externalKey: string) =>
         and(eq(transactions.source, "chat"), eq(transactions.externalKey, externalKey));
+    const chatPut = (externalKey: string) =>
+        and(eq(optionTrades.source, "chat"), eq(optionTrades.externalKey, externalKey));
 
     for (const statement of [
         upsert,
@@ -403,20 +455,16 @@ async function apply(
         ...[...superseded].map(([externalKey, order]) =>
             db.update(transactions).set({ supersededBy: order }).where(chatTrade(externalKey)),
         ),
-        ...parsed.voids.map((externalKey) =>
+        ...parsed.voids.flatMap((externalKey) => [
             db.update(transactions).set({ voidedAt: raw.uploadedAt }).where(chatTrade(externalKey)),
-        ),
-        ...(newPuts.length
-            ? [
-                  db.insert(optionTrades).values(
-                      newPuts.map(({ optionCode, ...row }) => ({
-                          ...row,
-                          rawImportId,
-                          instrumentId: underlying(optionCode),
-                      })),
-                  ),
-              ]
+            db.update(optionTrades).set({ voidedAt: raw.uploadedAt }).where(chatPut(externalKey)),
+        ]),
+        ...(ledgerPuts.length
+            ? [db.insert(optionTrades).values(ledgerPuts.map((row) => ({ ...row, rawImportId })))]
             : []),
+        ...[...supersededPuts].map(([externalKey, row]) =>
+            db.update(optionTrades).set({ supersededBy: row }).where(chatPut(externalKey)),
+        ),
         ...(newIncome.length
             ? [
                   db.insert(income).values(
@@ -475,7 +523,11 @@ export async function ingestRaw(
 
     if (!read) return notImported(upload.name, "rejected", "This is not a file the importer knows");
 
-    if (read.kind === "chat" && (read.parsed.trades.length || read.parsed.voids.length) && !upload.chat) {
+    if (
+        read.kind === "chat" &&
+        (read.parsed.trades.length || read.parsed.puts.length || read.parsed.voids.length) &&
+        !upload.chat
+    ) {
         return notImported(upload.name, "rejected", "A chat trade is recorded in chat, not uploaded");
     }
 

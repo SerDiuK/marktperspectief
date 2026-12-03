@@ -1,23 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, lt, lte } from "drizzle-orm";
 import type { Db } from "@/db/connect";
-import { getEffectiveTrades } from "@/db/ledger";
-import { chatDrafts, instruments, priceDaily, transactions } from "@/db/schema";
+import { getEffectiveTrades, getOptionTrades } from "@/db/ledger";
+import { chatDrafts, instruments, optionTrades, priceDaily, transactions } from "@/db/schema";
 import { addDays, ownerDate } from "@/lib/dates";
 import { isDemo } from "@/lib/demo/marker";
 import { held, replay } from "@/lib/engine/ledger";
 import { fromMicro, toCents, toMicro } from "@/lib/engine/money";
+import { putPositions, SHARES_PER_CONTRACT } from "@/lib/engine/options";
 import { ingestRaw } from "@/lib/import/ingest";
-import { isinIndex } from "@/lib/import/instruments";
+import { isinIndex, optionCodeIndex } from "@/lib/import/instruments";
 import { euroTrades, loadStockDividends, loadToEur } from "@/lib/portfolio/ledger";
 import { refreshDerived } from "@/lib/portfolio/refresh";
-import type { ChatEntry, InstrumentInput, ThesisInput, TransactionInput } from "@/lib/schemas";
+import type { ChatEntry, InstrumentInput, PutInput, ThesisInput, TransactionInput } from "@/lib/schemas";
 
 async function findInstruments(db: Db, query: string) {
-    const [rows, isins] = await Promise.all([db.select().from(instruments), isinIndex(db)]);
-    const byIsin = isins.get(query.trim().toUpperCase());
+    const [rows, isins, codes] = await Promise.all([db.select().from(instruments), isinIndex(db), optionCodeIndex(db)]);
+    const byCode = isins.get(query.trim().toUpperCase()) ?? codes.get(query.trim().toUpperCase());
 
-    if (byIsin) return rows.filter(({ id }) => id === byIsin);
+    if (byCode) return rows.filter(({ id }) => id === byCode);
 
     const wanted = query.trim().toLowerCase();
     const bySymbol = rows.filter(({ yahooSymbol }) => {
@@ -74,7 +75,7 @@ async function saveDraft(db: Db, entry: ChatEntry, now: Date) {
     return expiresAt;
 }
 
-const draftNames = { add: "trade", thesis: "thesis", instruments: "instrument" } as const;
+const draftNames = { add: "trade", put: "put", thesis: "thesis", instruments: "instrument" } as const;
 
 async function openDraft(db: Db, draftId: string, kind: keyof typeof draftNames, now: Date) {
     const [draft] = await db.select().from(chatDrafts).where(eq(chatDrafts.id, draftId));
@@ -191,15 +192,106 @@ export async function confirmTransaction(db: Db, draftId: string, now: Date) {
     return record(db, `${draftId}.add.json`, await openDraft(db, draftId, "add", now), now);
 }
 
+export async function addPut(db: Db, { instrument: query, ...input }: PutInput, now: Date) {
+    const match = await findInstrument(db, query);
+
+    if ("candidates" in match) return match;
+
+    const { instrument } = match;
+    const tradeDate = input.tradeDate ?? ownerDate(now);
+
+    if (instrument.currency !== "EUR")
+        throw new Error(`Only euro puts are tracked, and ${instrument.name} is not in euros`);
+    if (tradeDate > ownerDate(now)) throw new Error(`${tradeDate} is in the future`);
+
+    if (input.side === "expired" && tradeDate < input.expiry) {
+        throw new Error(`A put expires on its expiry date, ${input.expiry}, not before`);
+    }
+
+    const put = {
+        broker: input.broker,
+        isin: instrument.isin,
+        side: input.side,
+        tradeDate,
+        strike: input.strike,
+        expiry: input.expiry,
+        contracts: input.contracts,
+        premium: input.premium ?? 0,
+        feesEur: input.side === "sell" || input.side === "buy" ? input.feesEur : 0,
+    };
+    const series = (row: { instrumentId: string; strike: number; expiry: string }) =>
+        row.instrumentId === instrument.id && row.strike === put.strike && row.expiry === put.expiry;
+    const rows = (await getOptionTrades(db)).filter(series);
+    const [position] = putPositions(
+        rows.map(({ instrumentId, strike, expiry, side, tradeDate: date, contracts }) => ({
+            instrumentId,
+            strike,
+            expiry,
+            side,
+            date,
+            contracts,
+            cents: 0,
+        })),
+    );
+    const open = position?.open ?? 0;
+
+    if (put.side !== "sell" && put.contracts > open) {
+        throw new Error(
+            `${open} contract${open === 1 ? "" : "s"} of the ${instrument.name} ${put.strike} put expiring ${put.expiry} ${open === 1 ? "is" : "are"} open, so ${put.contracts} can't be closed`,
+        );
+    }
+
+    const warnings: string[] = [];
+    const similar = rows.find(
+        (row) =>
+            row.side === put.side &&
+            row.contracts === put.contracts &&
+            row.tradeDate >= addDays(tradeDate, -3) &&
+            row.tradeDate <= addDays(tradeDate, 3),
+    );
+
+    if (similar) {
+        warnings.push(
+            `The ledger already has a ${similar.side} of ${similar.contracts} of this put on ${similar.tradeDate} from ${similar.source}`,
+        );
+    }
+
+    const shares = put.contracts * SHARES_PER_CONTRACT;
+    const gross = put.premium * shares;
+    const draftId = randomUUID();
+    const expiresAt = await saveDraft(db, { chat: "put", draftId, put }, now);
+
+    return {
+        draftId,
+        expiresAt,
+        instrument: instrument.name,
+        ...put,
+        totalEur: Math.round((put.side === "sell" ? gross - put.feesEur : gross + put.feesEur) * 100) / 100,
+        openAfter: put.side === "sell" ? open + put.contracts : open - put.contracts,
+        ...(put.side === "assigned" ? { sharesBought: shares, costEur: put.strike * shares } : {}),
+        warnings,
+    };
+}
+
+export async function confirmPut(db: Db, draftId: string, now: Date) {
+    return record(db, `${draftId}.put.json`, await openDraft(db, draftId, "put", now), now);
+}
+
 export async function undoChatTransaction(db: Db, draftId: string, now: Date) {
-    const [row] = await db
-        .select()
-        .from(transactions)
-        .where(and(eq(transactions.source, "chat"), eq(transactions.externalKey, draftId)));
+    const rows = [
+        ...(await db
+            .select({ supersededBy: transactions.supersededBy })
+            .from(transactions)
+            .where(and(eq(transactions.source, "chat"), eq(transactions.externalKey, draftId)))),
+        ...(await db
+            .select({ supersededBy: optionTrades.supersededBy })
+            .from(optionTrades)
+            .where(and(eq(optionTrades.source, "chat"), eq(optionTrades.externalKey, draftId)))),
+    ];
 
-    if (!row) throw new Error("No chat trade has that id");
+    if (!rows.length) throw new Error("No chat trade or put has that id");
 
-    if (row.supersededBy) {
+    if (rows.some(({ supersededBy }) => supersededBy)) {
         throw new Error("The broker's export has replaced this trade, so it can't be undone here");
     }
 

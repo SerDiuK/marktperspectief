@@ -121,6 +121,7 @@ export const optionTrades = sqliteTable(
     "option_trades",
     {
         id: integer().primaryKey({ autoIncrement: true }),
+        source: text({ enum: sources }).notNull(),
         broker: text({ enum: brokers }).notNull(),
         externalKey: text().notNull(),
         rawImportId: integer()
@@ -138,6 +139,8 @@ export const optionTrades = sqliteTable(
         contracts: integer().notNull(),
         premium: real().notNull(),
         feesEur: real().notNull().default(0),
+        supersededBy: text(),
+        voidedAt: text(),
     },
     (t) => [uniqueIndex("option_trades_broker_key").on(t.broker, t.externalKey)],
 );
