@@ -1,12 +1,5 @@
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from "@modelcontextprotocol/ext-apps/server";
-import {
-    CLIENT_CAPABILITIES_META_KEY,
-    CLIENT_INFO_META_KEY,
-    inputRequired,
-    McpServer,
-    PROTOCOL_VERSION_META_KEY,
-} from "@modelcontextprotocol/server";
-import { z } from "zod";
+import { McpServer } from "@modelcontextprotocol/server";
 import type { Db } from "@/db/connect";
 import { getPendingChatTrades } from "@/db/ledger";
 import { ownerDate } from "@/lib/dates";
@@ -91,41 +84,6 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
             const derived = await refreshDerived(db, ownerDate(now()));
 
             return json({ ...sync, ...derived });
-        },
-    );
-
-    server.registerTool(
-        "elicitation_probe",
-        {
-            title: "Elicitation probe",
-            description:
-                "A test that saves nothing: reports the MCP protocol revision, client and capabilities this call came with, and first asks the user to confirm when the client declares elicitation. Call it only when the user asks for it.",
-            annotations: { readOnlyHint: true },
-        },
-        async (ctx) => {
-            const envelope: Record<string, unknown> = ctx.mcpReq.envelope ?? {};
-            const capabilities = envelope[CLIENT_CAPABILITIES_META_KEY] as { elicitation?: unknown } | undefined;
-            const answer = ctx.mcpReq.inputResponses?.confirm;
-
-            if (capabilities?.elicitation && !answer) {
-                return inputRequired({
-                    inputRequests: {
-                        confirm: inputRequired.elicit({
-                            message: "Marktperspectief test: confirm to finish the probe. Nothing is saved.",
-                            requestedSchema: z.object({ confirm: z.boolean() }),
-                        }),
-                    },
-                });
-            }
-
-            return json({
-                protocolVersion:
-                    envelope[PROTOCOL_VERSION_META_KEY] ?? ctx.http?.req?.headers.get("mcp-protocol-version") ?? null,
-                clientInfo: envelope[CLIENT_INFO_META_KEY] ?? null,
-                clientCapabilities: capabilities ?? null,
-                userAgent: ctx.http?.req?.headers.get("user-agent") ?? null,
-                answer: answer ?? null,
-            });
         },
     );
 
