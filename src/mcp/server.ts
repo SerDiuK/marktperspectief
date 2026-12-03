@@ -2,6 +2,7 @@ import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from "@model
 import { McpServer } from "@modelcontextprotocol/server";
 import type { Db } from "@/db/connect";
 import { getPendingChatTrades } from "@/db/ledger";
+import { baseURL } from "@/lib/base-url";
 import { ownerDate } from "@/lib/dates";
 import { syncMarketData } from "@/lib/market/sync";
 import { loadPortfolio } from "@/lib/portfolio/load";
@@ -27,6 +28,15 @@ const forCard = (value: Record<string, unknown>) => ({ ...json(value), structure
 const withCard = { ui: { resourceUri: draftCardUri } };
 
 export function buildServer(db: Db, { modelConfirms = false, now = () => new Date() } = {}) {
+    // Where no card shows, as in a Claude project, the link opens the same Confirm button in the dashboard.
+    const preview = (kind: string, result: Record<string, unknown>) =>
+        forCard({
+            kind,
+            ...result,
+            ...(!modelConfirms && typeof result.draftId === "string"
+                ? { confirmUrl: `${baseURL}/confirm/${result.draftId}` }
+                : {}),
+        });
     const confirmMeta = { ui: { visibility: modelConfirms ? ["model" as const, "app" as const] : ["app" as const] } };
     const server = new McpServer(
         { name: "marktperspectief", version: "0.1.0" },
@@ -35,7 +45,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
                 "Amounts are in EUR at ECB rates unless a field names another currency. A trade, a thesis or a new instrument is recorded in two steps: add_transaction, propose_thesis or add_instrument returns a preview and keeps it as a draft, and nothing is saved until the user confirms that draft.",
                 modelConfirms
                     ? "Call confirm_transaction, confirm_thesis or confirm_instrument only after the user has agreed to that preview in a message of their own."
-                    : "The preview shows as a card and only its Confirm button saves it, so ask the user to press it.",
+                    : "The preview shows as a card and only its Confirm button saves it, so ask the user to press it. Where the card doesn't show, give the user its confirmUrl, a page with the same button.",
                 "Mention every warning in the preview.",
             ].join(" "),
         },
@@ -97,7 +107,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
             inputSchema: transactionInput,
             _meta: withCard,
         },
-        async (input) => forCard({ kind: "trade", ...(await addTransaction(db, input, now())) }),
+        async (input) => preview("trade", await addTransaction(db, input, now())),
     );
 
     registerAppTool(
@@ -135,7 +145,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
             inputSchema: thesisInput,
             _meta: withCard,
         },
-        async (input) => forCard({ kind: "thesis", ...(await proposeThesis(db, input, now())) }),
+        async (input) => preview("thesis", await proposeThesis(db, input, now())),
     );
 
     registerAppTool(
@@ -161,7 +171,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
             inputSchema: instrumentInput,
             _meta: withCard,
         },
-        async (input) => forCard({ kind: "instrument", ...(await addInstrument(db, input, now())) }),
+        async (input) => preview("instrument", await addInstrument(db, input, now())),
     );
 
     registerAppTool(

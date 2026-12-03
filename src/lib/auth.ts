@@ -9,13 +9,12 @@ import { setSessionCookie } from "better-auth/cookies";
 import { jwt } from "better-auth/plugins";
 import { db } from "@/db";
 import * as schema from "@/db/auth-schema";
+import { baseURL } from "@/lib/base-url";
 import { isDemo } from "@/lib/demo/marker";
 import { matchesSecret } from "./secret";
 
 // Single-user app: there is exactly one account, identified by this label (never mailed).
 const OWNER_EMAIL = "owner@marktperspectief.local";
-
-const baseURL = process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
 
 export const mcpResource = `${baseURL}/api/mcp`;
 

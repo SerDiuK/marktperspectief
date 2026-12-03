@@ -76,20 +76,53 @@ async function saveDraft(db: Db, entry: ChatEntry, now: Date) {
 
 const draftNames = { add: "trade", thesis: "thesis", instruments: "instrument" } as const;
 
-async function openDraft(db: Db, draftId: string, kind: keyof typeof draftNames, now: Date) {
+const noDraft = "No open draft with that id: drafts last 30 minutes, so make a new one";
+
+async function findDraft(db: Db, draftId: string, now: Date) {
     const [draft] = await db.select().from(chatDrafts).where(eq(chatDrafts.id, draftId));
 
-    if (!draft || draft.expiresAt < now.toISOString()) {
-        throw new Error("No open draft with that id: drafts last 30 minutes, so make a new one");
-    }
+    if (!draft || draft.expiresAt < now.toISOString()) return undefined;
 
-    const entry: ChatEntry = JSON.parse(draft.entry);
+    return { ...draft, parsed: JSON.parse(draft.entry) as ChatEntry };
+}
 
-    if (entry.chat !== kind) {
+async function openDraft(db: Db, draftId: string, kind: keyof typeof draftNames, now: Date) {
+    const draft = await findDraft(db, draftId, now);
+
+    if (!draft) throw new Error(noDraft);
+
+    if (draft.parsed.chat !== kind) {
         throw new Error(`That draft is not a ${draftNames[kind]}: confirm it with its own tool`);
     }
 
     return draft.entry;
+}
+
+export async function readDraft(db: Db, draftId: string, now: Date) {
+    const draft = await findDraft(db, draftId, now);
+
+    if (!draft) return undefined;
+
+    const { parsed: entry, expiresAt } = draft;
+    const isin = entry.chat === "add" ? entry.trade.isin : entry.chat === "thesis" ? entry.thesis.isin : undefined;
+    const [instrument] = isin
+        ? await db
+              .select({ name: instruments.name })
+              .from(instruments)
+              .where(eq(instruments.id, (await isinIndex(db)).get(isin) ?? ""))
+        : [];
+
+    return { entry, expiresAt, instrument: instrument?.name ?? isin };
+}
+
+export async function confirmDraft(db: Db, draftId: string, now: Date) {
+    const kind = (await findDraft(db, draftId, now))?.parsed.chat;
+
+    if (kind === "add") return confirmTransaction(db, draftId, now);
+    if (kind === "thesis") return confirmThesis(db, draftId, now);
+    if (kind === "instruments") return confirmInstrument(db, draftId, now);
+
+    throw new Error(noDraft);
 }
 
 export async function addTransaction(db: Db, input: TransactionInput, now: Date) {

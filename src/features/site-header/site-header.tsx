@@ -6,7 +6,7 @@ import { UploadIcon } from "@/components/icons";
 import { Logo, LogoMark } from "@/components/logo";
 import { PrivacyToggle } from "./privacy-toggle";
 
-export function SiteHeader({ current }: { current: "/" | "/import" }) {
+export function SiteHeader({ current }: { current?: "/" | "/import" }) {
     return (
         <header className="mx-auto w-full max-w-300 px-4 pt-6 md:px-10">
             <nav className="flex items-center gap-x-2 pb-4">

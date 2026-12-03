@@ -9,10 +9,12 @@ import { type ThesisInput, thesisInput } from "@/lib/schemas";
 import {
     addInstrument,
     addTransaction,
+    confirmDraft,
     confirmInstrument,
     confirmThesis,
     confirmTransaction,
     proposeThesis,
+    readDraft,
     undoChatTransaction,
 } from "./chat";
 
@@ -89,6 +91,17 @@ it("records a confirmed draft once and undoes it, and refuses a draft older than
     const later = new Date(now.getTime() + 31 * 60_000);
 
     await expect(confirmTransaction(database, stale, later)).rejects.toThrow("No open draft");
+});
+
+it("confirms a draft from the dashboard by its kind, after showing it with its instrument's name", async () => {
+    const database = await setUp();
+    const trade = await draft(database);
+    const instrument = await addInstrument(database, wolters, now);
+
+    expect(await readDraft(database, trade, now)).toMatchObject({ instrument: "Exor", entry: { chat: "add" } });
+    expect(await confirmDraft(database, trade, now)).toMatchObject({ status: "applied" });
+    expect(await confirmDraft(database, instrument.draftId, now)).toMatchObject({ status: "applied" });
+    expect(await getEffectiveTrades(database)).toHaveLength(1);
 });
 
 it("refuses to undo a chat trade the broker's export has replaced", async () => {
