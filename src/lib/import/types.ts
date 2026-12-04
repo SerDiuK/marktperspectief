@@ -9,6 +9,7 @@ import type {
     rawImports,
     theses,
     transactions,
+    valuations,
 } from "@/db/schema";
 
 export type RawKind = (typeof rawImports.$inferSelect)["kind"];
@@ -21,6 +22,7 @@ export type ParseResult = {
     income: (Row<typeof income.$inferInsert> & { isin: string | null })[];
     fees: Row<typeof fees.$inferInsert>[];
     theses: (Row<typeof theses.$inferInsert> & { isin: string })[];
+    valuations: (Row<typeof valuations.$inferInsert> & { isin: string })[];
     instruments: (typeof instruments.$inferInsert)[];
     aliases: (typeof instrumentAliases.$inferInsert)[];
     corporateActions: (typeof corporateActions.$inferInsert)[];
@@ -35,6 +37,7 @@ export function emptyParse(): ParseResult {
         income: [],
         fees: [],
         theses: [],
+        valuations: [],
         instruments: [],
         aliases: [],
         corporateActions: [],

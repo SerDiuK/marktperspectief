@@ -50,6 +50,10 @@ export function parseChat(text: string): ParseResult | null {
 
     if (entry.chat === "thesis") return { ...result, theses: [{ externalKey: entry.draftId, ...entry.thesis }] };
 
+    if (entry.chat === "valuation") {
+        return { ...result, valuations: [{ externalKey: entry.draftId, ...entry.valuation }] };
+    }
+
     return {
         ...result,
         trades: [{ source: "chat", externalKey: entry.draftId, ...entry.trade }],

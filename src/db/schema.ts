@@ -17,6 +17,7 @@ export type ImportReport = {
         | "lending"
         | "fees"
         | "theses"
+        | "valuations"
         | "instruments"
         | "voided"
         | "reconciled"
@@ -188,6 +189,28 @@ export const theses = sqliteTable("theses", {
     type: text({ enum: holdingTypes }).notNull(),
     pillars: text({ mode: "json" }).$type<{ claim: string; wrongIf: string }[]>().notNull(),
     reason: text().notNull(),
+});
+
+type ValuationCase = { value: number; inputs: Record<string, number> };
+
+export const valuations = sqliteTable("valuations", {
+    id: integer().primaryKey({ autoIncrement: true }),
+    externalKey: text().notNull().unique("valuations_external_key_unique"),
+    rawImportId: integer()
+        .notNull()
+        .references(() => rawImports.id),
+    instrumentId: text()
+        .notNull()
+        .references(() => instruments.id),
+    date: text().notNull(),
+    method: text({ enum: ["owner_earnings", "mid_cycle", "nav_discount", "dividends", "other"] }).notNull(),
+    discountRate: real().notNull(),
+    cases: text({ mode: "json" })
+        .$type<{ pessimistic: ValuationCase; realistic: ValuationCase; optimistic: ValuationCase }>()
+        .notNull(),
+    actions: text({ mode: "json" })
+        .$type<{ side: "buy" | "sell"; price: number; shares?: number; until?: string; when?: string }[]>()
+        .notNull(),
 });
 
 export const chatDrafts = sqliteTable("chat_drafts", {

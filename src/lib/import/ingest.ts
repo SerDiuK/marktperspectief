@@ -14,6 +14,7 @@ import {
     rawImports,
     theses,
     transactions,
+    valuations,
 } from "@/db/schema";
 import { seed } from "@/db/seed";
 import { replay } from "@/lib/engine/ledger";
@@ -105,6 +106,7 @@ export function notImported(name: string, status: "failed" | "rejected", error: 
                 lending: 0,
                 fees: 0,
                 theses: 0,
+                valuations: 0,
                 instruments: 0,
                 voided: 0,
                 reconciled: 0,
@@ -254,39 +256,57 @@ async function apply(
     },
 ): Promise<IngestResult> {
     const { parsed } = raw;
-    const rows = [...parsed.trades, ...parsed.income, ...parsed.theses];
+    const rows = [...parsed.trades, ...parsed.income, ...parsed.theses, ...parsed.valuations];
 
-    const [instrumentIds, underlyings, stored, knownTrades, knownPuts, knownIncome, knownFees, knownTheses] =
-        await Promise.all([
-            isinIndex(db),
-            optionCodeIndex(db),
-            db.select({ id: instruments.id, yahooSymbol: instruments.yahooSymbol }).from(instruments),
-            db
-                .select({ key: transactions.externalKey })
-                .from(transactions)
-                .where(inArray(transactions.source, [...new Set(parsed.trades.map(({ source }) => source))])),
-            db
-                .select({ key: optionTrades.externalKey })
-                .from(optionTrades)
-                .where(inArray(optionTrades.broker, [...new Set(parsed.puts.map(({ broker }) => broker))])),
-            db
-                .select({ key: income.externalKey })
-                .from(income)
-                .where(inArray(income.source, [...new Set(parsed.income.map(({ source }) => source))])),
-            db
-                .select({ key: fees.externalKey })
-                .from(fees)
-                .where(inArray(fees.broker, [...new Set(parsed.fees.map(({ broker }) => broker))])),
-            db
-                .select({ key: theses.externalKey })
-                .from(theses)
-                .where(
-                    inArray(
-                        theses.externalKey,
-                        parsed.theses.map(({ externalKey }) => externalKey),
-                    ),
+    const [
+        instrumentIds,
+        underlyings,
+        stored,
+        knownTrades,
+        knownPuts,
+        knownIncome,
+        knownFees,
+        knownTheses,
+        knownValuations,
+    ] = await Promise.all([
+        isinIndex(db),
+        optionCodeIndex(db),
+        db.select({ id: instruments.id, yahooSymbol: instruments.yahooSymbol }).from(instruments),
+        db
+            .select({ key: transactions.externalKey })
+            .from(transactions)
+            .where(inArray(transactions.source, [...new Set(parsed.trades.map(({ source }) => source))])),
+        db
+            .select({ key: optionTrades.externalKey })
+            .from(optionTrades)
+            .where(inArray(optionTrades.broker, [...new Set(parsed.puts.map(({ broker }) => broker))])),
+        db
+            .select({ key: income.externalKey })
+            .from(income)
+            .where(inArray(income.source, [...new Set(parsed.income.map(({ source }) => source))])),
+        db
+            .select({ key: fees.externalKey })
+            .from(fees)
+            .where(inArray(fees.broker, [...new Set(parsed.fees.map(({ broker }) => broker))])),
+        db
+            .select({ key: theses.externalKey })
+            .from(theses)
+            .where(
+                inArray(
+                    theses.externalKey,
+                    parsed.theses.map(({ externalKey }) => externalKey),
                 ),
-        ]);
+            ),
+        db
+            .select({ key: valuations.externalKey })
+            .from(valuations)
+            .where(
+                inArray(
+                    valuations.externalKey,
+                    parsed.valuations.map(({ externalKey }) => externalKey),
+                ),
+            ),
+    ]);
     const filed = new Set(parsed.instruments.map(({ id }) => id));
     const clashes = parsed.instruments.flatMap(({ id, isin, yahooSymbol }) => [
         ...(instrumentIds.has(isin) && instrumentIds.get(isin) !== id
@@ -345,6 +365,7 @@ async function apply(
     const newIncome = unseen(parsed.income, knownIncome);
     const newFees = unseen(parsed.fees, knownFees);
     const newTheses = unseen(parsed.theses, knownTheses);
+    const newValuations = unseen(parsed.valuations, knownValuations);
     const ledgerTrades = parseErrors.length
         ? []
         : newTrades.map(({ isin, ...row }) => ({
@@ -398,6 +419,7 @@ async function apply(
             lending: newIncome.length - dividends,
             fees: newFees.length,
             theses: newTheses.length,
+            valuations: newValuations.length,
             instruments: parsed.instruments.length,
             voided: parsed.voids.length,
             reconciled: superseded.size + supersededPuts.size,
@@ -409,7 +431,8 @@ async function apply(
                 newPuts.length -
                 newIncome.length -
                 newFees.length -
-                newTheses.length,
+                newTheses.length -
+                newValuations.length,
         },
         errors,
     };
@@ -420,6 +443,7 @@ async function apply(
         ...parsed.income.map(({ payDate }) => payDate),
         ...parsed.fees.map(({ date }) => date),
         ...parsed.theses.map(({ date }) => date),
+        ...parsed.valuations.map(({ date }) => date),
     ].sort();
     const status = errors.length ? "failed" : "applied";
     const result = {
@@ -521,6 +545,17 @@ async function apply(
                   ),
               ]
             : []),
+        ...(newValuations.length
+            ? [
+                  db.insert(valuations).values(
+                      newValuations.map(({ isin, ...row }) => ({
+                          ...row,
+                          rawImportId,
+                          instrumentId: instrumentId(isin),
+                      })),
+                  ),
+              ]
+            : []),
     ]) {
         await statement;
     }
@@ -558,10 +593,13 @@ export async function ingestRaw(
 
     if (
         read.kind === "chat" &&
-        (read.parsed.trades.length || read.parsed.puts.length || read.parsed.voids.length) &&
+        (read.parsed.trades.length ||
+            read.parsed.puts.length ||
+            read.parsed.voids.length ||
+            read.parsed.valuations.length) &&
         !upload.chat
     ) {
-        return notImported(upload.name, "rejected", "A chat trade is recorded in chat, not uploaded");
+        return notImported(upload.name, "rejected", "A chat trade, put or valuation is recorded in chat, not uploaded");
     }
 
     await putRaw(blobPath(read.kind, sha256, upload.name), upload.bytes);
@@ -582,6 +620,7 @@ export async function clearLedger(db: Db) {
         fees,
         corporateActions,
         theses,
+        valuations,
         rawImports,
         instrumentAliases,
     ].map((table) => db.delete(table));

@@ -55,6 +55,37 @@ const pillars = z
     .max(4)
     .describe("Two to four pillars; avoid needs none");
 const reason = z.string().min(1).describe("Why this type, or what changed since the current thesis");
+const rate = z.number().gt(-1).lt(1);
+const valuationCases = <T extends z.ZodType>(inputs: T) => {
+    const valuationCase = z.object({ value: z.number().nonnegative(), inputs });
+
+    return z
+        .object({ pessimistic: valuationCase, realistic: valuationCase, optimistic: valuationCase })
+        .refine(
+            ({ pessimistic, realistic, optimistic }) =>
+                pessimistic.value <= realistic.value && realistic.value <= optimistic.value,
+            "A valuation's values can't fall from the pessimistic case to the optimistic one",
+        );
+};
+const valuationMethod = z.discriminatedUnion("method", [
+    z.object({
+        method: z.literal("owner_earnings"),
+        cases: valuationCases(z.object({ ownerEarnings: z.number(), growth: rate, terminalGrowth: rate })),
+    }),
+    z.object({
+        method: z.literal("mid_cycle"),
+        cases: valuationCases(z.object({ eps: z.number(), pe: z.number().positive() })),
+    }),
+    z.object({
+        method: z.literal("nav_discount"),
+        cases: valuationCases(z.object({ nav: z.number().positive(), discount: rate })),
+    }),
+    z.object({
+        method: z.literal("dividends"),
+        cases: valuationCases(z.object({ dividend: z.number().nonnegative(), growth: rate })),
+    }),
+    z.object({ method: z.literal("other"), cases: valuationCases(z.record(z.string(), z.number())) }),
+]);
 const enoughPillars = [
     ({ type, pillars }: { type: string; pillars: unknown[] }) => type === "avoid" || pillars.length >= 2,
     "A thesis needs two to four pillars; only avoid can have fewer",
@@ -116,6 +147,26 @@ export const chatEntry = z.discriminatedUnion("chat", [
         chat: z.literal("thesis"),
         draftId,
         thesis: z.object({ isin: z.string(), date: z.iso.date(), type, pillars, reason }).refine(...enoughPillars),
+    }),
+    z.object({
+        chat: z.literal("valuation"),
+        draftId,
+        valuation: z
+            .object({
+                isin: z.string(),
+                date: z.iso.date(),
+                discountRate: z.number().gt(0).lt(1),
+                actions: z.array(
+                    z.object({
+                        side,
+                        price,
+                        shares: quantity.optional(),
+                        until: z.iso.date().optional(),
+                        when: z.string().min(1).optional(),
+                    }),
+                ),
+            })
+            .and(valuationMethod),
     }),
 ]);
 

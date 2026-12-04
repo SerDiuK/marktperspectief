@@ -89,6 +89,14 @@ export function formatPrice(amount: number, currency: string) {
     );
 }
 
+export function formatRate(ratio: number) {
+    return withMinus(numberFormat({ style: "percent", maximumFractionDigits: 2 }).format(ratio));
+}
+
+export function formatNumber(value: number) {
+    return withMinus(numberFormat({ maximumFractionDigits: 4 }).format(value));
+}
+
 export function formatShares(shares: number) {
     return numberFormat({ maximumFractionDigits: 4 }).format(shares);
 }
