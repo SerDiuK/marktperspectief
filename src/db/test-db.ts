@@ -57,6 +57,7 @@ export async function insertRawImport(db: Db) {
                     lending: 0,
                     fees: 0,
                     theses: 0,
+                    valuations: 0,
                     instruments: 0,
                     voided: 0,
                     reconciled: 0,

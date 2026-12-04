@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { connect, type Db, localConnection, tursoConnection } from "../src/db/connect";
 import { getEffectiveTrades } from "../src/db/ledger";
-import { corporateActions, fees, income, instrumentAliases, optionTrades, theses } from "../src/db/schema";
+import { corporateActions, fees, income, instrumentAliases, optionTrades, theses, valuations } from "../src/db/schema";
 import { ownerDate } from "../src/lib/dates";
 import { rebuild } from "../src/lib/import/ingest";
 import { refreshDerived } from "../src/lib/portfolio/refresh";
@@ -18,6 +18,7 @@ async function ledgerHash(db: Db) {
         db.select().from(corporateActions),
         db.select().from(instrumentAliases),
         db.select().from(theses),
+        db.select().from(valuations),
     ]);
     const rows = tables.flatMap((table, index) =>
         table.map((row) => JSON.stringify({ ...row, table: index, id: null, rawImportId: null })),
