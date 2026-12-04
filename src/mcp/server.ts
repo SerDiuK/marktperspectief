@@ -1,16 +1,18 @@
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { Db } from "@/db/connect";
-import { getPendingChatTrades } from "@/db/ledger";
+import { getPendingChatPuts, getPendingChatTrades } from "@/db/ledger";
 import { ownerDate } from "@/lib/dates";
 import { syncMarketData } from "@/lib/market/sync";
 import { loadPortfolio } from "@/lib/portfolio/load";
 import { refreshDerived } from "@/lib/portfolio/refresh";
-import { draftInput, instrumentInput, thesisInput, transactionInput } from "@/lib/schemas";
+import { draftInput, instrumentInput, putInput, thesisInput, transactionInput } from "@/lib/schemas";
 import {
     addInstrument,
+    addPut,
     addTransaction,
     confirmInstrument,
+    confirmPut,
     confirmThesis,
     confirmTransaction,
     proposeThesis,
@@ -32,9 +34,9 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         { name: "marktperspectief", version: "0.1.0" },
         {
             instructions: [
-                "Amounts are in EUR at ECB rates unless a field names another currency. A trade, a thesis or a new instrument is recorded in two steps: add_transaction, propose_thesis or add_instrument returns a preview and keeps it as a draft, and nothing is saved until the user confirms that draft.",
+                "Amounts are in EUR at ECB rates unless a field names another currency. A trade, a put, a thesis or a new instrument is recorded in two steps: add_transaction, add_put, propose_thesis or add_instrument returns a preview and keeps it as a draft, and nothing is saved until the user confirms that draft.",
                 modelConfirms
-                    ? "Call confirm_transaction, confirm_thesis or confirm_instrument only after the user has agreed to that preview in a message of their own."
+                    ? "Call confirm_transaction, confirm_put, confirm_thesis or confirm_instrument only after the user has agreed to that preview in a message of their own."
                     : "The preview shows as a card and only its Confirm button saves it, so ask the user to press it.",
                 "Mention every warning in the preview.",
             ].join(" "),
@@ -46,13 +48,14 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         {
             title: "Portfolio summary",
             description:
-                "The overview (value, day change, estimated dividends, and for each of the chart's ranges: total return and its parts, the money-weighted return and that of the same flows in the Stoxx 600, the time-weighted returns of both, annualised when the range is 1Y or longer), the date of the latest prices, and the open positions: shares, FIFO average price and the last closes in the listing's currency; 1-day change; cost, value, unrealised result and estimated dividends for the next 12 months in EUR; weight; the date the current holding period began; and the current thesis (type, pillars, the reason and the date it was written), or null. chatTrades are trades confirmed in chat that the broker's export hasn't replaced yet.",
+                "The overview (value, day change, estimated dividends, and for each of the chart's ranges: total return and its parts, the money-weighted return and that of the same flows in the Stoxx 600, the time-weighted returns of both, annualised when the range is 1Y or longer), the date of the latest prices, and the open positions: shares, FIFO average price and the last closes in the listing's currency; 1-day change; cost, value, unrealised result and estimated dividends for the next 12 months in EUR; weight; the date the current holding period began; and the current thesis (type, pillars, the reason and the date it was written), or null. chatTrades are trades and chatPuts are puts confirmed in chat that the broker's export hasn't replaced yet.",
             annotations: { readOnlyHint: true },
         },
         async () => {
-            const [{ overview, asOf, holdings }, pending] = await Promise.all([
+            const [{ overview, asOf, holdings }, pending, pendingPuts] = await Promise.all([
                 loadPortfolio(db),
                 getPendingChatTrades(db),
+                getPendingChatPuts(db),
             ]);
             const chatTrades = pending.map(
                 ({ externalKey, instrumentId, broker, side, tradeDate, quantity, price, currency }) => ({
@@ -67,7 +70,20 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
                 }),
             );
 
-            return json({ overview, asOf, holdings, chatTrades });
+            const chatPuts = pendingPuts.map(
+                ({ externalKey, instrumentId, side, tradeDate, strike, expiry, contracts, premium }) => ({
+                    draftId: externalKey,
+                    instrumentId,
+                    side,
+                    tradeDate,
+                    strike,
+                    expiry,
+                    contracts,
+                    premium,
+                }),
+            );
+
+            return json({ overview, asOf, holdings, chatTrades, chatPuts });
         },
     );
 
@@ -113,12 +129,38 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         async ({ draftId }) => forCard(await confirmTransaction(db, draftId, now())),
     );
 
+    registerAppTool(
+        server,
+        "add_put",
+        {
+            title: "Add a put",
+            description:
+                "Checks a put option the user sold, bought back, let expire or was assigned on at DEGIRO, and returns a preview with its total in EUR, the contracts still open after it and any warnings, kept as a draft for 30 minutes. Nothing is recorded until the user confirms it. An assignment also records the buy of 100 shares a contract at the strike. When the instrument matches several securities, it returns them as candidates and makes no draft.",
+            inputSchema: putInput,
+            _meta: withCard,
+        },
+        async (input) => forCard({ kind: "put", ...(await addPut(db, input, now())) }),
+    );
+
+    registerAppTool(
+        server,
+        "confirm_put",
+        {
+            title: "Confirm a put",
+            description:
+                "Records a draft from add_put in the ledger. Call it only after the user has agreed to the preview. DEGIRO's next export replaces the put with its own row.",
+            inputSchema: draftInput,
+            _meta: confirmMeta,
+        },
+        async ({ draftId }) => forCard(await confirmPut(db, draftId, now())),
+    );
+
     server.registerTool(
         "undo_chat_transaction",
         {
             title: "Undo a chat transaction",
             description:
-                "Removes a trade recorded with confirm_transaction from the ledger, by its draftId. A trade the broker's export has already replaced can't be undone.",
+                "Removes a trade recorded with confirm_transaction, or a put recorded with confirm_put, from the ledger, by its draftId. One the broker's export has already replaced can't be undone.",
             inputSchema: draftInput,
             annotations: { destructiveHint: true },
         },
@@ -181,7 +223,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         server,
         "Draft card",
         draftCardUri,
-        { description: "A draft trade, thesis or instrument with a Confirm button" },
+        { description: "A draft trade, put, thesis or instrument with a Confirm button" },
         async () => ({
             contents: [
                 {

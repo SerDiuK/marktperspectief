@@ -1,4 +1,4 @@
-import type { transactions } from "@/db/schema";
+import type { optionTrades, transactions } from "@/db/schema";
 import { addDays } from "@/lib/dates";
 
 type Trade = Pick<
@@ -57,7 +57,77 @@ export function planSupersede(chat: Trade[], brokerTrades: Trade[], taken: Set<s
     return plan;
 }
 
-export function unpaired(chat: Trade[], fileTrades: Pick<Trade, "broker" | "tradeDate">[], plan: Map<string, string>) {
+type Put = Pick<
+    typeof optionTrades.$inferInsert,
+    | "source"
+    | "broker"
+    | "externalKey"
+    | "instrumentId"
+    | "strike"
+    | "expiry"
+    | "side"
+    | "tradeDate"
+    | "contracts"
+    | "premium"
+    | "orderRef"
+>;
+
+export function planPutSupersede(chat: Put[], brokerPuts: Put[], taken: Set<string>) {
+    const orders = new Map<string, Put & { key: string; volume: number }>();
+
+    for (const put of brokerPuts) {
+        const key = `${put.source}:${put.orderRef ?? put.externalKey}`;
+        const order = orders.get(key);
+
+        if (order) {
+            order.contracts += put.contracts;
+            order.volume += put.contracts * put.premium;
+        } else {
+            orders.set(key, {
+                ...put,
+                key,
+                volume: put.contracts * put.premium,
+            });
+        }
+    }
+
+    const used = new Set(taken);
+    const plan = new Map<string, string>();
+    const byDate = [...chat].sort(
+        (a, b) => a.tradeDate.localeCompare(b.tradeDate) || a.externalKey.localeCompare(b.externalKey),
+    );
+
+    for (const put of byDate) {
+        const [match] = [...orders.values()]
+            .filter(
+                (order) =>
+                    !used.has(order.key) &&
+                    order.broker === put.broker &&
+                    order.instrumentId === put.instrumentId &&
+                    order.strike === put.strike &&
+                    order.expiry === put.expiry &&
+                    order.side === put.side &&
+                    order.contracts === put.contracts &&
+                    days(order.tradeDate, put.tradeDate) <= 3 &&
+                    (put.premium === 0
+                        ? order.volume === 0
+                        : Math.abs(order.volume / order.contracts / put.premium - 1) <= 0.02),
+            )
+            .sort((a, b) => days(a.tradeDate, put.tradeDate) - days(b.tradeDate, put.tradeDate));
+
+        if (!match) continue;
+        used.add(match.key);
+        plan.set(put.externalKey, match.key);
+    }
+
+    return plan;
+}
+
+export function unpaired<T extends Pick<Trade, "broker" | "tradeDate" | "externalKey">>(
+    chat: T[],
+    fileTrades: Pick<Trade, "broker" | "tradeDate">[],
+    plan: Map<string, string>,
+) {
     const spans = new Map<string, { from: string; to: string }>();
 
     for (const { broker, tradeDate } of fileTrades) {

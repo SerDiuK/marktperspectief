@@ -37,7 +37,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 <script>
 (() => {
     const protocolVersion = "2026-01-26";
-    const confirmTools = { trade: "confirm_transaction", thesis: "confirm_thesis", instrument: "confirm_instrument" };
+    const confirmTools = {
+        trade: "confirm_transaction", put: "confirm_put", thesis: "confirm_thesis", instrument: "confirm_instrument",
+    };
+    const putSides = { sell: "Sell put", buy: "Buy back put", expired: "Put expired", assigned: "Put assigned" };
     const brokers = { degiro: "DEGIRO", saxo: "Saxo" };
     const types = {
         compounder: "Compounder", bargain: "Bargain", cigar_butt: "Cigar butt", cyclical: "Cyclical",
@@ -131,6 +134,25 @@ button:disabled { opacity: 0.5; cursor: default; }
                     ["Fees", money(draft.feesEur, "EUR")],
                     ["Total", money(draft.totalEur, "EUR")],
                     ["Shares after", shares(draft.sharesAfter)],
+                ]),
+            ];
+        }
+
+        if (draft.kind === "put") {
+            const trades = draft.side === "sell" || draft.side === "buy";
+
+            return [
+                el("p", putSides[draft.side] + " · " + (brokers[draft.broker] ?? draft.broker), "eyebrow"),
+                el("h1", draft.instrument + " " + money(draft.strike, "EUR") + " · " + draft.expiry),
+                rows([
+                    ["Date", draft.tradeDate],
+                    ["Contracts", shares(draft.contracts)],
+                    ["Premium", trades ? number(draft.premium, { style: "currency", currency: "EUR", maximumFractionDigits: 4 }) : ""],
+                    ["Fees", trades ? money(draft.feesEur, "EUR") : ""],
+                    ["Total", trades ? money(draft.totalEur, "EUR") : ""],
+                    ["Shares bought", draft.sharesBought === undefined ? "" : shares(draft.sharesBought)],
+                    ["Cost", draft.costEur === undefined ? "" : money(draft.costEur, "EUR")],
+                    ["Open after", shares(draft.openAfter)],
                 ]),
             ];
         }

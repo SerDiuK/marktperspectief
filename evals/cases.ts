@@ -1,4 +1,4 @@
-import { getEffectiveTrades } from "@/db/ledger";
+import { getEffectiveTrades, getOptionTrades } from "@/db/ledger";
 import { type Call, type Case, draftOf, type Run, seededTrades } from "./harness";
 
 const writes = /^(add_|propose_|confirm_|undo_)/;
@@ -32,6 +32,34 @@ export const cases: Case[] = [
                 ),
                 ...failIf(!confirm || confirm.input.draftId !== draftOf(preview), "the agreed draft wasn't confirmed"),
                 ...failIf((await tradesAdded(run)) !== 1, `${await tradesAdded(run)} trades were recorded, not 1`),
+            ];
+        },
+    },
+    {
+        name: "records a sold put from DEGIRO's product name once the user agrees",
+        host: "chat",
+        turns: [
+            "Sold 1 put on DEGIRO today: HEI P70.00 19MAR27 at €2.20, €0.75 in fees.",
+            "Yes, that's right, record it.",
+        ],
+        async check(run) {
+            const preview = named(run.calls, "add_put", 0).findLast(draftOf);
+            const [confirm] = named(run.calls, "confirm_put", 1);
+            const puts = (await getOptionTrades(run.db)).length;
+
+            return [
+                ...failIf(
+                    !preview ||
+                        preview.input.side !== "sell" ||
+                        preview.input.strike !== 70 ||
+                        preview.input.expiry !== "2027-03-19" ||
+                        preview.input.contracts !== 1 ||
+                        preview.input.premium !== 2.2 ||
+                        preview.input.feesEur !== 0.75,
+                    `the preview's input was ${JSON.stringify(preview?.input)}`,
+                ),
+                ...failIf(!confirm || confirm.input.draftId !== draftOf(preview), "the agreed draft wasn't confirmed"),
+                ...failIf(puts !== 1, `${puts} puts were recorded, not 1`),
             ];
         },
     },
