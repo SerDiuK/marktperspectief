@@ -1,6 +1,6 @@
 import { asc, desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/connect";
-import { income, portfolioDaily, priceDaily } from "@/db/schema";
+import { income, portfolioDaily, priceDaily, valuations } from "@/db/schema";
 import { fromMicro } from "@/lib/engine/money";
 import { euroIncome, euroTrades, loadLedger, payments } from "./ledger";
 import { loadHoldings } from "./load";
@@ -9,7 +9,7 @@ export type Holding = NonNullable<Awaited<ReturnType<typeof loadHolding>>>;
 
 /** Closes are in the listing's currency, and entries come newest first. */
 export async function loadHolding(db: Db, instrumentId: string) {
-    const [ledger, [latest], lines, closes] = await Promise.all([
+    const [ledger, [latest], lines, closes, [valuation]] = await Promise.all([
         loadLedger(db),
         db.select({ date: portfolioDaily.date }).from(portfolioDaily).orderBy(desc(portfolioDaily.date)).limit(1),
         db.select().from(income).where(eq(income.instrumentId, instrumentId)),
@@ -18,6 +18,18 @@ export async function loadHolding(db: Db, instrumentId: string) {
             .from(priceDaily)
             .where(eq(priceDaily.instrumentId, instrumentId))
             .orderBy(asc(priceDaily.date)),
+        db
+            .select({
+                date: valuations.date,
+                method: valuations.method,
+                discountRate: valuations.discountRate,
+                cases: valuations.cases,
+                actions: valuations.actions,
+            })
+            .from(valuations)
+            .where(eq(valuations.instrumentId, instrumentId))
+            .orderBy(desc(valuations.id))
+            .limit(1),
     ]);
     const { trades, stockDividends, securities, events, toEur } = ledger;
     const security = securities.find(({ id }) => id === instrumentId);
@@ -78,5 +90,6 @@ export async function loadHolding(db: Db, instrumentId: string) {
         entries,
         position: holdings.find((holding) => holding.instrumentId === instrumentId),
         periods: closed.filter((period) => period.instrumentId === instrumentId),
+        valuation: valuation ?? null,
     };
 }

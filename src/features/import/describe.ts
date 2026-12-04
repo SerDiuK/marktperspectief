@@ -18,6 +18,7 @@ const units = {
     lending: ["lending payment", "lending payments"],
     fees: ["other cost", "other costs"],
     theses: ["thesis", "theses"],
+    valuations: ["valuation", "valuations"],
     instruments: ["instrument", "instruments"],
     voided: ["undone chat trade", "undone chat trades"],
     reconciled: ["chat trade replaced", "chat trades replaced"],

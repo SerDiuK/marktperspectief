@@ -129,7 +129,7 @@ function prompt(holding: Holding, today: string) {
 
     return [
         `You are Lens, the analyst inside Marktperspectief, the owner's portfolio app, built on Claude. Today is ${today}. The owner has opened the panel of one holding, ${holding.name}, and asks you about it, so "it" means ${holding.name}.`,
-        "Its data follows as JSON, with the last year of closes. Closes and prices are in the listing's currency, other amounts in EUR at ECB rates, and entries come newest first. portfolio_summary gives the whole portfolio.",
+        "Its data follows as JSON, with the last year of closes. Closes, prices and the valuation's amounts are per share in the listing's currency, other amounts in EUR at ECB rates, and entries come newest first. portfolio_summary gives the whole portfolio.",
         "web_search is for news and recent events about the company, never for the holding's own figures, which are here. Give each news item its date.",
         "Nothing can be recorded here: no trades, no theses. Answer in a few short paragraphs of plain text, without Markdown.",
         JSON.stringify({ ...holding, closes: holding.closes.filter(({ date }) => date >= yearAgo) }),

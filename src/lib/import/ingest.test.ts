@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { getEffectiveTrades } from "@/db/ledger";
 import { corporateActions, optionTrades, rawImports, transactions } from "@/db/schema";
 import { freshDb } from "@/db/test-db";
+import { loadHolding } from "@/lib/portfolio/holding";
 import { loadLedger } from "@/lib/portfolio/ledger";
 import { ingestRaw, rebuild } from "./ingest";
 import { BINCK_HEADER } from "./parsers/binck";
@@ -90,6 +91,26 @@ function entry(draft: number, rest: object) {
     };
 }
 
+function valuation(draft: number, isin: string, date: string, [pessimistic, realistic, optimistic] = [150, 204, 256]) {
+    const upload = entry(draft, {
+        chat: "valuation",
+        valuation: {
+            isin,
+            date,
+            method: "nav_discount",
+            discountRate: 0.09,
+            cases: {
+                pessimistic: { value: pessimistic, inputs: { nav: 200, discount: 0.25 } },
+                realistic: { value: realistic, inputs: { nav: 240, discount: 0.15 } },
+                optimistic: { value: optimistic, inputs: { nav: 270, discount: 0.05 } },
+            },
+            actions: [{ side: "buy", price: 180, shares: 10 }],
+        },
+    });
+
+    return { ...upload, chat: true };
+}
+
 beforeEach(() => {
     vi.mocked(putRaw).mockClear();
 });
@@ -131,6 +152,23 @@ it("refuses an uploaded thesis with fewer than two pillars unless it is avoid", 
 
     expect((await ingestRaw(db, entry(40, { chat: "thesis", thesis: thesis("bargain") }))).status).toBe("rejected");
     expect((await ingestRaw(db, entry(41, { chat: "thesis", thesis: thesis("avoid") }))).status).toBe("applied");
+});
+
+it("makes the newest written valuation an instrument's current one, sold or not, and stores each draft once", async () => {
+    const db = await freshDb();
+
+    await ingestRaw(db, degiro([trade, later]));
+    await ingestRaw(db, valuation(50, "NL0000009538", "2024-08-01"));
+    await ingestRaw(db, valuation(51, "NL0000009538", "2024-03-05"));
+    await ingestRaw(db, valuation(50, "NL0000009538", "2024-09-02"));
+
+    expect((await loadHolding(db, "philips"))?.valuation?.date).toBe("2024-03-05");
+});
+
+it("refuses a valuation whose values fall from the pessimistic case to the optimistic one", async () => {
+    const db = await freshDb();
+
+    expect((await ingestRaw(db, valuation(53, "NL0000009538", "2024-08-01", [204, 150, 256]))).status).toBe("rejected");
 });
 
 it("stores a file and applies it once", async () => {
@@ -178,7 +216,7 @@ it("writes no ledger rows from a file with an error", async () => {
     expect(await db.$count(transactions)).toBe(0);
 });
 
-it("rejects a file it doesn't know, or a chat trade or undo uploaded as a file, before storing it", async () => {
+it("rejects a file it doesn't know, or a chat trade, undo or valuation uploaded as a file, before storing it", async () => {
     const db = await freshDb();
     const draftId = "11111111-1111-4111-8111-111111111111";
     const result = await ingestRaw(db, {
@@ -187,8 +225,14 @@ it("rejects a file it doesn't know, or a chat trade or undo uploaded as a file, 
     });
     const uploaded = await ingestRaw(db, { ...chat(draftId, "2023-01-02"), chat: false });
     const undone = await ingestRaw(db, { ...undo(draftId), chat: false });
+    const valued = await ingestRaw(db, { ...valuation(70, "NL0000009538", "2024-01-01"), chat: false });
 
-    expect([result.status, uploaded.status, undone.status]).toEqual(["rejected", "rejected", "rejected"]);
+    expect([result.status, uploaded.status, undone.status, valued.status]).toEqual([
+        "rejected",
+        "rejected",
+        "rejected",
+        "rejected",
+    ]);
     expect(putRaw).not.toHaveBeenCalled();
     expect(await db.$count(rawImports)).toBe(0);
 });
@@ -309,6 +353,7 @@ it("rebuilds the ledger from production's files alone, instruments first, then o
     const db = await freshDb();
 
     await ingestRaw(db, upload([buy, sell]));
+    await ingestRaw(db, valuation(60, "NL0000009538", "2026-01-30"));
 
     const instrumentsFile = {
         chat: "instruments",
@@ -326,13 +371,18 @@ it("rebuilds the ledger from production's files alone, instruments first, then o
             bytes: new TextEncoder().encode(JSON.stringify(instrumentsFile)),
             uploadedAt: "2026-03-05",
         },
+        {
+            ...valuation(60, "NL0000009538", "2026-01-30"),
+            name: "valuation.json",
+            uploadedAt: "2026-02-01",
+        },
     ].map(({ name, bytes, uploadedAt }) => ({
         pathname: `production/raw/degiro_transactions/${name}`,
         bytes,
         uploadedAt: new Date(uploadedAt),
     }));
 
-    vi.mocked(listRaw).mockResolvedValue([files[1], files[2], files[0]]);
+    vi.mocked(listRaw).mockResolvedValue([files[3], files[1], files[2], files[0]]);
     vi.mocked(getRaw).mockImplementation(async (pathname) => files.find((file) => file.pathname === pathname)!.bytes);
 
     const results = await rebuild(db);
@@ -341,7 +391,8 @@ it("rebuilds the ledger from production's files alone, instruments first, then o
         ["instruments.json", "applied", 0],
         ["sell.csv", "applied", 0],
         ["old.csv", "applied", 0],
+        ["valuation.json", "applied", 0],
     ]);
-    expect(await db.$count(rawImports)).toBe(3);
+    expect(await db.$count(rawImports)).toBe(4);
     expect(await db.$count(corporateActions)).toBe(1);
 });
