@@ -139,6 +139,7 @@ export const optionTrades = sqliteTable(
         contracts: integer().notNull(),
         premium: real().notNull(),
         feesEur: real().notNull().default(0),
+        orderRef: text(),
         supersededBy: text(),
         voidedAt: text(),
     },

@@ -17,7 +17,6 @@ type Row<T> = Omit<T, "id" | "rawImportId" | "instrumentId">;
 
 export type ParseResult = {
     trades: (Row<typeof transactions.$inferInsert> & { isin: string })[];
-    // A broker file names the underlying by its option code, a chat entry by its ISIN.
     puts: (Row<typeof optionTrades.$inferInsert> & { optionCode: string | null; isin: string | null })[];
     income: (Row<typeof income.$inferInsert> & { isin: string | null })[];
     fees: Row<typeof fees.$inferInsert>[];

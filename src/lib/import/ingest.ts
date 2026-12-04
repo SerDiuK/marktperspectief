@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { readSheet } from "read-excel-file/node";
 import type { Db, Tx } from "@/db/connect";
-import { getEffectiveTrades, getPendingChatTrades } from "@/db/ledger";
+import { getEffectiveTrades, getOptionTrades, getPendingChatPuts, getPendingChatTrades } from "@/db/ledger";
 import {
     corporateActions,
     fees,
@@ -18,6 +18,7 @@ import {
 import { seed } from "@/db/seed";
 import { replay } from "@/lib/engine/ledger";
 import { toMicro } from "@/lib/engine/money";
+import { overclose } from "@/lib/engine/options";
 import { toStockDividends } from "@/lib/portfolio/ledger";
 import { isinIndex, optionCodeIndex } from "./instruments";
 import { BINCK_HEADER, parseBinck } from "./parsers/binck";
@@ -153,12 +154,7 @@ async function supersedePuts(
     covered: Pick<ParseResult["puts"][number], "source" | "broker" | "tradeDate">[],
 ) {
     const [pending, brokerPuts, taken] = await Promise.all([
-        db
-            .select()
-            .from(optionTrades)
-            .where(
-                and(eq(optionTrades.source, "chat"), isNull(optionTrades.voidedAt), isNull(optionTrades.supersededBy)),
-            ),
+        getPendingChatPuts(db),
         db.select().from(optionTrades).where(ne(optionTrades.source, "chat")),
         db.select({ row: optionTrades.supersededBy }).from(optionTrades).where(isNotNull(optionTrades.supersededBy)),
     ]);
@@ -212,6 +208,39 @@ async function oversold(
     } catch (error) {
         return [error instanceof Error ? error.message : String(error)];
     }
+}
+
+async function overclosed(
+    db: Tx,
+    added: Pick<
+        typeof optionTrades.$inferInsert,
+        "source" | "externalKey" | "instrumentId" | "strike" | "expiry" | "side" | "tradeDate" | "contracts"
+    >[],
+    removed: Set<string>,
+) {
+    const stored = await getOptionTrades(db);
+    const series = ({ instrumentId, strike, expiry }: (typeof added)[number]) => `${instrumentId}|${strike}|${expiry}`;
+    const counts = ({ source, externalKey }: (typeof added)[number]) => source !== "chat" || !removed.has(externalKey);
+    const touched = new Set([...added, ...stored.filter((row) => !counts(row))].map(series));
+    const put = overclose(
+        [...stored, ...added]
+            .filter((row) => counts(row) && touched.has(series(row)))
+            .map(({ instrumentId, strike, expiry, side, tradeDate, contracts }) => ({
+                instrumentId,
+                strike,
+                expiry,
+                side,
+                date: tradeDate,
+                contracts,
+                cents: 0,
+            })),
+    );
+
+    return put
+        ? [
+              `Closing ${put.contracts} of the ${put.instrumentId} ${put.strike} put expiring ${put.expiry} on ${put.date} closes more contracts than are open`,
+          ]
+        : [];
 }
 
 async function apply(
@@ -333,8 +362,8 @@ async function apply(
             ? await supersedes(db, ledgerTrades, parsed.trades)
             : { plan: new Map<string, string>(), unpaired: [] };
     const { plan: supersededPuts, unpaired: stalePuts } =
-        !parseErrors.length && parsed.puts.length
-            ? await supersedePuts(db, ledgerPuts, parsed.puts)
+        !parseErrors.length && (parsed.trades.length || parsed.puts.length)
+            ? await supersedePuts(db, ledgerPuts, [...parsed.trades, ...parsed.puts])
             : { plan: new Map<string, string>(), unpaired: [] };
     const errors = [
         ...parseErrors,
@@ -352,6 +381,10 @@ async function apply(
         const removed = new Set([...superseded.keys(), ...parsed.voids]);
 
         errors.push(...(await oversold(db, ledgerTrades, removed, parsed.corporateActions)));
+    }
+
+    if (!errors.length && (ledgerPuts.length || parsed.voids.length)) {
+        errors.push(...(await overclosed(db, ledgerPuts, new Set([...supersededPuts.keys(), ...parsed.voids]))));
     }
 
     const trades = newTrades.filter(({ side }) => side === "buy" || side === "sell").length;

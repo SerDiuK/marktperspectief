@@ -24,3 +24,10 @@ export function getOptionTrades(db: Db | Tx) {
         .where(and(isNull(optionTrades.voidedAt), isNull(optionTrades.supersededBy)))
         .orderBy(asc(optionTrades.tradeDate), asc(optionTrades.id));
 }
+
+export function getPendingChatPuts(db: Db | Tx) {
+    return db
+        .select()
+        .from(optionTrades)
+        .where(and(eq(optionTrades.source, "chat"), isNull(optionTrades.voidedAt), isNull(optionTrades.supersededBy)));
+}

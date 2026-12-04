@@ -7,7 +7,7 @@ import { addDays, ownerDate } from "@/lib/dates";
 import { isDemo } from "@/lib/demo/marker";
 import { held, replay } from "@/lib/engine/ledger";
 import { fromMicro, toCents, toMicro } from "@/lib/engine/money";
-import { putPositions, SHARES_PER_CONTRACT } from "@/lib/engine/options";
+import { overclose, putPositions, SHARES_PER_CONTRACT } from "@/lib/engine/options";
 import { ingestRaw } from "@/lib/import/ingest";
 import { isinIndex, optionCodeIndex } from "@/lib/import/instruments";
 import { euroTrades, loadStockDividends, loadToEur } from "@/lib/portfolio/ledger";
@@ -16,9 +16,9 @@ import type { ChatEntry, InstrumentInput, PutInput, ThesisInput, TransactionInpu
 
 async function findInstruments(db: Db, query: string) {
     const [rows, isins, codes] = await Promise.all([db.select().from(instruments), isinIndex(db), optionCodeIndex(db)]);
-    const byCode = isins.get(query.trim().toUpperCase()) ?? codes.get(query.trim().toUpperCase());
+    const byIsin = isins.get(query.trim().toUpperCase());
 
-    if (byCode) return rows.filter(({ id }) => id === byCode);
+    if (byIsin) return rows.filter(({ id }) => id === byIsin);
 
     const wanted = query.trim().toLowerCase();
     const bySymbol = rows.filter(({ yahooSymbol }) => {
@@ -28,6 +28,10 @@ async function findInstruments(db: Db, query: string) {
     });
 
     if (bySymbol.length) return bySymbol;
+
+    const byCode = codes.get(query.trim().toUpperCase());
+
+    if (byCode) return rows.filter(({ id }) => id === byCode);
 
     return rows.filter(({ name }) => name.toLowerCase().includes(wanted));
 }
@@ -198,18 +202,22 @@ export async function addPut(db: Db, { instrument: query, ...input }: PutInput, 
     if ("candidates" in match) return match;
 
     const { instrument } = match;
-    const tradeDate = input.tradeDate ?? ownerDate(now);
+    const tradeDate = input.tradeDate ?? (input.side === "expired" ? input.expiry : ownerDate(now));
 
-    if (instrument.currency !== "EUR")
+    if (instrument.currency !== "EUR") {
         throw new Error(`Only euro puts are tracked, and ${instrument.name} is not in euros`);
-    if (tradeDate > ownerDate(now)) throw new Error(`${tradeDate} is in the future`);
+    }
+
+    if (tradeDate > ownerDate(now)) {
+        throw new Error(`${tradeDate} is in the future`);
+    }
 
     if (input.side === "expired" && tradeDate < input.expiry) {
         throw new Error(`A put expires on its expiry date, ${input.expiry}, not before`);
     }
 
     const put = {
-        broker: input.broker,
+        broker: "degiro" as const,
         isin: instrument.isin,
         side: input.side,
         tradeDate,
@@ -219,28 +227,39 @@ export async function addPut(db: Db, { instrument: query, ...input }: PutInput, 
         premium: input.premium ?? 0,
         feesEur: input.side === "sell" || input.side === "buy" ? input.feesEur : 0,
     };
-    const series = (row: { instrumentId: string; strike: number; expiry: string }) =>
-        row.instrumentId === instrument.id && row.strike === put.strike && row.expiry === put.expiry;
-    const rows = (await getOptionTrades(db)).filter(series);
-    const [position] = putPositions(
-        rows.map(({ instrumentId, strike, expiry, side, tradeDate: date, contracts }) => ({
-            instrumentId,
-            strike,
-            expiry,
-            side,
-            date,
-            contracts,
-            cents: 0,
-        })),
-    );
-    const open = position?.open ?? 0;
+    const [putRows, trades, [close]] = await Promise.all([
+        getOptionTrades(db),
+        getEffectiveTrades(db),
+        db
+            .select({ date: priceDaily.date })
+            .from(priceDaily)
+            .where(and(eq(priceDaily.instrumentId, instrument.id), lte(priceDaily.date, tradeDate)))
+            .limit(1),
+    ]);
 
-    if (put.side !== "sell" && put.contracts > open) {
+    if (!close) {
+        throw new Error(`There is no close of ${instrument.name} on or before ${tradeDate}: run refresh_prices first`);
+    }
+
+    const rows = putRows.filter(
+        (row) => row.instrumentId === instrument.id && row.strike === put.strike && row.expiry === put.expiry,
+    );
+    const series = [
+        ...rows.map(({ side, tradeDate: date, contracts }) => ({ side, date, contracts })),
+        { side: put.side, date: tradeDate, contracts: put.contracts },
+    ].map((row) => ({ ...row, instrumentId: instrument.id, strike: put.strike, expiry: put.expiry, cents: 0 }));
+    const overclosed = overclose(series);
+
+    if (overclosed) {
+        const { open, date, contracts } = overclosed;
+
         throw new Error(
-            `${open} contract${open === 1 ? "" : "s"} of the ${instrument.name} ${put.strike} put expiring ${put.expiry} ${open === 1 ? "is" : "are"} open, so ${put.contracts} can't be closed`,
+            `${open} contract${open === 1 ? "" : "s"} of the ${instrument.name} ${put.strike} put expiring ${put.expiry} ${open === 1 ? "is" : "are"} open on ${date}, so ${contracts} can't be closed`,
         );
     }
 
+    const [{ open }] = putPositions(series);
+    const shares = put.contracts * SHARES_PER_CONTRACT;
     const warnings: string[] = [];
     const similar = rows.find(
         (row) =>
@@ -256,7 +275,23 @@ export async function addPut(db: Db, { instrument: query, ...input }: PutInput, 
         );
     }
 
-    const shares = put.contracts * SHARES_PER_CONTRACT;
+    const buy =
+        put.side === "assigned" &&
+        trades.find(
+            (row) =>
+                row.instrumentId === instrument.id &&
+                row.side === "buy" &&
+                Math.abs(row.quantity - shares) < 1e-6 &&
+                row.tradeDate >= addDays(tradeDate, -3) &&
+                row.tradeDate <= addDays(tradeDate, 3),
+        );
+
+    if (buy) {
+        warnings.push(
+            `The ledger already has a buy of ${buy.quantity} on ${buy.tradeDate} from ${buy.source}, and the assignment adds its own`,
+        );
+    }
+
     const gross = put.premium * shares;
     const draftId = randomUUID();
     const expiresAt = await saveDraft(db, { chat: "put", draftId, put }, now);
@@ -267,7 +302,7 @@ export async function addPut(db: Db, { instrument: query, ...input }: PutInput, 
         instrument: instrument.name,
         ...put,
         totalEur: Math.round((put.side === "sell" ? gross - put.feesEur : gross + put.feesEur) * 100) / 100,
-        openAfter: put.side === "sell" ? open + put.contracts : open - put.contracts,
+        openAfter: open,
         ...(put.side === "assigned" ? { sharesBought: shares, costEur: put.strike * shares } : {}),
         warnings,
     };
@@ -291,7 +326,7 @@ export async function undoChatTransaction(db: Db, draftId: string, now: Date) {
 
     if (!rows.length) throw new Error("No chat trade or put has that id");
 
-    if (rows.some(({ supersededBy }) => supersededBy)) {
+    if (rows.every(({ supersededBy }) => supersededBy)) {
         throw new Error("The broker's export has replaced this trade, so it can't be undone here");
     }
 

@@ -8,7 +8,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Db } from "@/db/connect";
-import { getPendingChatTrades } from "@/db/ledger";
+import { getPendingChatPuts, getPendingChatTrades } from "@/db/ledger";
 import { ownerDate } from "@/lib/dates";
 import { syncMarketData } from "@/lib/market/sync";
 import { loadPortfolio } from "@/lib/portfolio/load";
@@ -55,13 +55,14 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         {
             title: "Portfolio summary",
             description:
-                "The overview (value, day change, estimated dividends, and for each of the chart's ranges: total return and its parts, the money-weighted return and that of the same flows in the Stoxx 600, the time-weighted returns of both, annualised when the range is 1Y or longer), the date of the latest prices, and the open positions: shares, FIFO average price and the last closes in the listing's currency; 1-day change; cost, value, unrealised result and estimated dividends for the next 12 months in EUR; weight; the date the current holding period began; and the current thesis (type, pillars, the reason and the date it was written), or null. chatTrades are trades confirmed in chat that the broker's export hasn't replaced yet.",
+                "The overview (value, day change, estimated dividends, and for each of the chart's ranges: total return and its parts, the money-weighted return and that of the same flows in the Stoxx 600, the time-weighted returns of both, annualised when the range is 1Y or longer), the date of the latest prices, and the open positions: shares, FIFO average price and the last closes in the listing's currency; 1-day change; cost, value, unrealised result and estimated dividends for the next 12 months in EUR; weight; the date the current holding period began; and the current thesis (type, pillars, the reason and the date it was written), or null. chatTrades are trades and chatPuts are puts confirmed in chat that the broker's export hasn't replaced yet.",
             annotations: { readOnlyHint: true },
         },
         async () => {
-            const [{ overview, asOf, holdings }, pending] = await Promise.all([
+            const [{ overview, asOf, holdings }, pending, pendingPuts] = await Promise.all([
                 loadPortfolio(db),
                 getPendingChatTrades(db),
+                getPendingChatPuts(db),
             ]);
             const chatTrades = pending.map(
                 ({ externalKey, instrumentId, broker, side, tradeDate, quantity, price, currency }) => ({
@@ -76,7 +77,20 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
                 }),
             );
 
-            return json({ overview, asOf, holdings, chatTrades });
+            const chatPuts = pendingPuts.map(
+                ({ externalKey, instrumentId, side, tradeDate, strike, expiry, contracts, premium }) => ({
+                    draftId: externalKey,
+                    instrumentId,
+                    side,
+                    tradeDate,
+                    strike,
+                    expiry,
+                    contracts,
+                    premium,
+                }),
+            );
+
+            return json({ overview, asOf, holdings, chatTrades, chatPuts });
         },
     );
 
@@ -163,7 +177,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         {
             title: "Add a put",
             description:
-                "Checks a put option the user sold, bought back, let expire or was assigned on, and returns a preview with its total in EUR, the contracts still open after it and any warnings, kept as a draft for 30 minutes. Nothing is recorded until the user confirms it. An assignment also records the buy of 100 shares a contract at the strike. When the instrument matches several securities, it returns them as candidates and makes no draft.",
+                "Checks a put option the user sold, bought back, let expire or was assigned on at DEGIRO, and returns a preview with its total in EUR, the contracts still open after it and any warnings, kept as a draft for 30 minutes. Nothing is recorded until the user confirms it. An assignment also records the buy of 100 shares a contract at the strike. When the instrument matches several securities, it returns them as candidates and makes no draft.",
             inputSchema: putInput,
             _meta: withCard,
         },
@@ -251,7 +265,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         server,
         "Draft card",
         draftCardUri,
-        { description: "A draft trade, thesis or instrument with a Confirm button" },
+        { description: "A draft trade, put, thesis or instrument with a Confirm button" },
         async () => ({
             contents: [
                 {

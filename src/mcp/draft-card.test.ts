@@ -2,7 +2,7 @@ import { Client, InMemoryTransport, type Transport } from "@modelcontextprotocol
 import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { JSDOM } from "jsdom";
 import { expect, it, vi } from "vitest";
-import { getEffectiveTrades } from "@/db/ledger";
+import { getEffectiveTrades, getOptionTrades } from "@/db/ledger";
 import { priceDaily, theses } from "@/db/schema";
 import { freshDb } from "@/db/test-db";
 import { draftCard, draftCardUri } from "./draft-card";
@@ -42,10 +42,13 @@ function frame() {
     };
 }
 
-it("keeps the confirm tools from the model and saves a trade, then a thesis, only through the card's Confirm button", async () => {
+it("keeps the confirm tools from the model and saves a trade, then a thesis, then a put, only through the card's Confirm button", async () => {
     const database = await freshDb();
 
-    await database.insert(priceDaily).values({ instrumentId: "exor", date: "2026-10-29", close: 33.2 });
+    await database.insert(priceDaily).values([
+        { instrumentId: "exor", date: "2026-10-29", close: 33.2 },
+        { instrumentId: "heineken", date: "2026-10-29", close: 19 },
+    ]);
 
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test-host", version: "1.0.0" });
@@ -130,4 +133,17 @@ it("keeps the confirm tools from the model and saves a trade, then a thesis, onl
     await vi.waitFor(() => expect(card()).toContain("Saved."));
 
     expect(await database.$count(theses)).toBe(1);
+
+    const put = await client.callTool({
+        name: "add_put",
+        arguments: { instrument: "HEI", side: "sell", strike: 18, expiry: "2027-03-19", contracts: 1, premium: 0.5 },
+    });
+
+    await bridge.sendToolResult(put);
+    await vi.waitFor(() => expect(card()).toContain("Sell put"));
+
+    view.document.querySelector<HTMLButtonElement>("button.primary")?.click();
+    await vi.waitFor(() => expect(card()).toContain("Saved."));
+
+    expect(await getOptionTrades(database)).toHaveLength(1);
 });

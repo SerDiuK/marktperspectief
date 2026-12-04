@@ -69,10 +69,28 @@ type Put = Pick<
     | "tradeDate"
     | "contracts"
     | "premium"
+    | "orderRef"
 >;
 
-// DEGIRO books each put fill as its own row, so a chat put pairs with one row rather than an order.
 export function planPutSupersede(chat: Put[], brokerPuts: Put[], taken: Set<string>) {
+    const orders = new Map<string, Put & { key: string; volume: number }>();
+
+    for (const put of brokerPuts) {
+        const key = `${put.source}:${put.orderRef ?? put.externalKey}`;
+        const order = orders.get(key);
+
+        if (order) {
+            order.contracts += put.contracts;
+            order.volume += put.contracts * put.premium;
+        } else {
+            orders.set(key, {
+                ...put,
+                key,
+                volume: put.contracts * put.premium,
+            });
+        }
+    }
+
     const used = new Set(taken);
     const plan = new Map<string, string>();
     const byDate = [...chat].sort(
@@ -80,19 +98,20 @@ export function planPutSupersede(chat: Put[], brokerPuts: Put[], taken: Set<stri
     );
 
     for (const put of byDate) {
-        const [match] = brokerPuts
-            .map((row) => ({ ...row, key: `${row.source}:${row.externalKey}` }))
+        const [match] = [...orders.values()]
             .filter(
-                (row) =>
-                    !used.has(row.key) &&
-                    row.broker === put.broker &&
-                    row.instrumentId === put.instrumentId &&
-                    row.strike === put.strike &&
-                    row.expiry === put.expiry &&
-                    row.side === put.side &&
-                    row.contracts === put.contracts &&
-                    days(row.tradeDate, put.tradeDate) <= 3 &&
-                    (put.premium === 0 ? row.premium === 0 : Math.abs(row.premium / put.premium - 1) <= 0.02),
+                (order) =>
+                    !used.has(order.key) &&
+                    order.broker === put.broker &&
+                    order.instrumentId === put.instrumentId &&
+                    order.strike === put.strike &&
+                    order.expiry === put.expiry &&
+                    order.side === put.side &&
+                    order.contracts === put.contracts &&
+                    days(order.tradeDate, put.tradeDate) <= 3 &&
+                    (put.premium === 0
+                        ? order.volume === 0
+                        : Math.abs(order.volume / order.contracts / put.premium - 1) <= 0.02),
             )
             .sort((a, b) => days(a.tradeDate, put.tradeDate) - days(b.tradeDate, put.tradeDate));
 

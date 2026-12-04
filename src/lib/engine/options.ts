@@ -61,6 +61,8 @@ export function applyPut(puts: Map<string, PutPosition>, trade: PutTrade) {
     }
 
     puts.set(key, put);
+
+    return put;
 }
 
 // Trades come oldest first.
@@ -70,4 +72,17 @@ export function putPositions(trades: PutTrade[]) {
     for (const trade of trades) applyPut(puts, trade);
 
     return [...puts.values()];
+}
+
+export function overclose(trades: PutTrade[]) {
+    const puts = new Map<string, PutPosition>();
+    const byDate = [...trades].sort(
+        (a, b) => a.date.localeCompare(b.date) || Number(b.side === "sell") - Number(a.side === "sell"),
+    );
+
+    for (const trade of byDate) {
+        const { open } = applyPut(puts, trade);
+
+        if (open < 0) return { ...trade, open: open + trade.contracts };
+    }
 }

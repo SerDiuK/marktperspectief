@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "8370ef3e-6bd4-46d3-b1a4-316047810fb2",
+  "id": "90006e8e-c484-4e23-ba90-c446bc7b693a",
   "prevId": "245eac5d-a8da-42ce-8055-8ecb6711f692",
   "tables": {
     "account": {
@@ -2202,6 +2202,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "order_ref": {
+          "name": "order_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "superseded_by": {
           "name": "superseded_by",

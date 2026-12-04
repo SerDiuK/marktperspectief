@@ -93,39 +93,34 @@ it("records a confirmed draft once and undoes it, and refuses a draft older than
     await expect(confirmTransaction(database, stale, later)).rejects.toThrow("No open draft");
 });
 
-it("records a sold put, refuses to close more contracts than are open, and books an assignment with its share buy, which an undo takes back too", async () => {
+it("records a sold put, refuses to close more contracts than are open when drafted or confirmed, and books an assignment with its share buy, which an undo takes back while the export has replaced only one of them", async () => {
     const database = await setUp();
 
     await database.insert(priceDaily).values({ instrumentId: "heineken", date: "2026-01-02", close: 19 });
 
-    const put = {
-        instrument: "HEIA",
-        broker: "degiro",
-        strike: 18,
-        expiry: "2026-03-20",
-        contracts: 1,
-        feesEur: 0.75,
-        tradeDate: "2026-01-05",
-    } as const;
-    const sold = await addPut(database, { ...put, side: "sell", premium: 2.2 }, now);
+    const put = { instrument: "HEIA", strike: 18, expiry: "2026-03-20", contracts: 1, feesEur: 0.75 } as const;
+    const sold = await addPut(database, { ...put, side: "sell", premium: 2.2, tradeDate: "2026-01-05" }, now);
 
     if (!("draftId" in sold)) throw new Error("No draft");
 
     expect(sold).toMatchObject({ totalEur: 219.25, openAfter: 1 });
-    await expect(addPut(database, { ...put, side: "expired", tradeDate: "2026-03-20" }, now)).rejects.toThrow(
-        "0 contracts",
-    );
+    await expect(addPut(database, { ...put, side: "expired" }, now)).rejects.toThrow("0 contracts");
     await confirmPut(database, sold.draftId, now);
 
     const assigned = await addPut(database, { ...put, side: "assigned", tradeDate: "2026-03-20" }, now);
+    const expired = await addPut(database, { ...put, side: "expired" }, now);
 
-    if (!("draftId" in assigned)) throw new Error("No draft");
+    if (!("draftId" in assigned) || !("draftId" in expired)) throw new Error("No draft");
 
+    expect(expired).toMatchObject({ tradeDate: "2026-03-20" });
     await confirmPut(database, assigned.draftId, now);
+    expect((await confirmPut(database, expired.draftId, now)).report.errors).toEqual([
+        expect.stringContaining("more contracts than are open"),
+    ]);
     expect(await getEffectiveTrades(database)).toMatchObject([{ instrumentId: "heineken", quantity: 100, price: 18 }]);
 
+    await database.update(transactions).set({ supersededBy: "degiro:order-1" });
     await undoChatTransaction(database, assigned.draftId, now);
-    expect(await getEffectiveTrades(database)).toHaveLength(0);
     expect(await getOptionTrades(database)).toMatchObject([{ side: "sell" }]);
 });
 

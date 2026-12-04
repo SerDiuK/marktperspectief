@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { connect, type Db, localConnection, tursoConnection } from "../src/db/connect";
-import { getEffectiveTrades } from "../src/db/ledger";
-import { corporateActions, fees, income, instrumentAliases, optionTrades, theses } from "../src/db/schema";
+import { getEffectiveTrades, getOptionTrades } from "../src/db/ledger";
+import { corporateActions, fees, income, instrumentAliases, theses } from "../src/db/schema";
 import { ownerDate } from "../src/lib/dates";
 import { rebuild } from "../src/lib/import/ingest";
 import { refreshDerived } from "../src/lib/portfolio/refresh";
@@ -12,7 +12,7 @@ const production = connect(tursoConnection());
 async function ledgerHash(db: Db) {
     const tables = await Promise.all([
         getEffectiveTrades(db),
-        db.select().from(optionTrades),
+        getOptionTrades(db),
         db.select().from(income),
         db.select().from(fees),
         db.select().from(corporateActions),

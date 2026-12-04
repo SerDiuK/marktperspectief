@@ -164,6 +164,7 @@ export function parseDegiroTransactions(text: string): ParseResult {
             tradeDate: row.date,
             premium: row.price,
             feesEur: row.feesEur,
+            orderRef: row.orderId || null,
         });
     }
 

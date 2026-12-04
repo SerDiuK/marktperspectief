@@ -79,7 +79,7 @@ export const chatEntry = z.discriminatedUnion("chat", [
         chat: z.literal("put"),
         draftId,
         put: z.object({
-            broker,
+            broker: z.literal("degiro"),
             isin: z.string(),
             side: putSide,
             tradeDate,
@@ -158,11 +158,12 @@ export const putInput = z
         instrument: instrument.describe(
             "The underlying: its ISIN, its Yahoo symbol (HEIA.AS or HEIA), DEGIRO's option code (HEI) or part of its name",
         ),
-        broker,
         side: putSide.describe(
             "sell opens the put, buy buys it back, expired closes it worthless at expiry, assigned closes it with a buy of 100 shares a contract at the strike",
         ),
-        tradeDate: tradeDate.optional().describe("YYYY-MM-DD; today in Madrid when left out"),
+        tradeDate: tradeDate
+            .optional()
+            .describe("YYYY-MM-DD; when left out, the expiry date for an expiry and today in Madrid otherwise"),
         strike: price.describe("In euros"),
         expiry: tradeDate.describe("YYYY-MM-DD, as in DEGIRO's 19MAR27"),
         contracts,

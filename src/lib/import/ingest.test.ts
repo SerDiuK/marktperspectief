@@ -57,6 +57,38 @@ function chat(draftId: string, tradeDate: string, price = 1300, side = "buy", qu
     };
 }
 
+const sold =
+    '06-02-2024,15:14,HEI P18.00 15MAR24,NLEN00000002,LFF,XEUE,-1,"1,5500",EUR,"155,00",EUR,"155,00","0,0000","0,00","-0,75","154,25",order-3';
+
+function chatPut(
+    draftId: string,
+    tradeDate: string,
+    put: { side?: string; contracts?: number; premium?: number } = {},
+) {
+    return {
+        name: `${draftId}.put.json`,
+        bytes: new TextEncoder().encode(
+            JSON.stringify({
+                chat: "put",
+                draftId,
+                put: {
+                    broker: "degiro",
+                    isin: "NL0000009165",
+                    side: "sell",
+                    tradeDate,
+                    strike: 18,
+                    expiry: "2024-03-15",
+                    contracts: 1,
+                    premium: 1.55,
+                    feesEur: 0,
+                    ...put,
+                },
+            }),
+        ),
+        chat: true,
+    };
+}
+
 function undo(draftId: string) {
     return {
         name: `${draftId}.void.json`,
@@ -178,7 +210,7 @@ it("writes no ledger rows from a file with an error", async () => {
     expect(await db.$count(transactions)).toBe(0);
 });
 
-it("rejects a file it doesn't know, or a chat trade or undo uploaded as a file, before storing it", async () => {
+it("rejects a file it doesn't know, or a chat trade, put or undo uploaded as a file, before storing it", async () => {
     const db = await freshDb();
     const draftId = "11111111-1111-4111-8111-111111111111";
     const result = await ingestRaw(db, {
@@ -186,9 +218,10 @@ it("rejects a file it doesn't know, or a chat trade or undo uploaded as a file, 
         bytes: new TextEncoder().encode("a,b\n1,2"),
     });
     const uploaded = await ingestRaw(db, { ...chat(draftId, "2023-01-02"), chat: false });
+    const put = await ingestRaw(db, { ...chatPut(draftId, "2024-02-06"), chat: false });
     const undone = await ingestRaw(db, { ...undo(draftId), chat: false });
 
-    expect([result.status, uploaded.status, undone.status]).toEqual(["rejected", "rejected", "rejected"]);
+    expect([result, uploaded, put, undone].map(({ status }) => status)).toEqual(Array(4).fill("rejected"));
     expect(putRaw).not.toHaveBeenCalled();
     expect(await db.$count(rawImports)).toBe(0);
 });
@@ -229,8 +262,6 @@ it("adds a dividend's reversal and rebooking from a later, overlapping DEGIRO st
 
 it("adds a DEGIRO export's puts once, on their underlying", async () => {
     const db = await freshDb();
-    const sold =
-        '06-02-2024,15:14,HEI P18.00 15MAR24,NLEN00000002,LFF,XEUE,-1,"1,5500",EUR,"155,00",EUR,"155,00","0,0000","0,00","-0,75","154,25",order-3';
     const bought =
         '08-03-2024,13:12,HEI P18.00 15MAR24,NLEN00000002,LFF,XEUE,1,"0,5000",EUR,"-50,00",EUR,"-50,00","0,0000","0,00","-0,75","-50,75",order-4';
 
@@ -305,44 +336,40 @@ it("refuses an export that covers a chat trade's date, rows it already added inc
     expect(result.report.errors).toEqual([expect.stringContaining(draftId)]);
 });
 
-it("replaces a chat put with DEGIRO's row for it, and refuses an export that covers a chat put without one", async () => {
+it("replaces a chat put with DEGIRO's order for it, its rows summed, and refuses an export whose trades cover a chat put without one", async () => {
     const db = await freshDb();
-    const sold =
-        '06-02-2024,15:14,HEI P18.00 15MAR24,NLEN00000002,LFF,XEUE,-1,"1,5500",EUR,"155,00",EUR,"155,00","0,0000","0,00","-0,75","154,25",order-3';
-    const chatPut = (draftId: string, tradeDate: string, premium = 1.55) => ({
-        name: `${draftId}.put.json`,
-        bytes: new TextEncoder().encode(
-            JSON.stringify({
-                chat: "put",
-                draftId,
-                put: {
-                    broker: "degiro",
-                    isin: "NL0000009165",
-                    side: "sell",
-                    tradeDate,
-                    strike: 18,
-                    expiry: "2024-03-15",
-                    contracts: 1,
-                    premium,
-                    feesEur: 0.75,
-                },
-            }),
-        ),
-        chat: true,
-    });
     const matched = "44444444-4444-4444-8444-444444444444";
     const stale = "55555555-5555-4555-8555-555555555555";
 
-    await ingestRaw(db, chatPut(matched, "2024-02-06"));
+    await ingestRaw(db, chatPut(matched, "2024-02-06", { contracts: 2 }));
 
-    expect((await ingestRaw(db, degiro([sold]))).report.rows.reconciled).toBe(1);
-    expect((await loadLedger(db)).eurPuts).toHaveLength(1);
+    expect((await ingestRaw(db, degiro([sold, sold]))).report.rows.reconciled).toBe(1);
+    expect((await loadLedger(db)).eurPuts).toHaveLength(2);
 
-    await ingestRaw(db, chatPut(stale, "2024-02-01", 2.5));
+    await ingestRaw(db, chatPut(stale, "2024-02-01", { contracts: 2, premium: 2.5 }));
 
-    const covering = await ingestRaw(db, degiro([sold.replace("06-02-2024", "01-02-2024"), sold]));
+    const covering = await ingestRaw(db, degiro([trade, sold, sold]));
 
     expect(covering.report.errors).toEqual([expect.stringContaining(stale)]);
+});
+
+it("replaces a chat assignment's put and share buy with DEGIRO's rows for them", async () => {
+    const db = await freshDb();
+    const assigned = "66666666-6666-4666-8666-666666666666";
+
+    await ingestRaw(db, degiro([sold]));
+    await ingestRaw(db, chatPut(assigned, "2024-03-15", { side: "assigned", premium: 0 }));
+
+    const result = await ingestRaw(
+        db,
+        degiro([
+            '15-03-2024,22:00,HEI P18.00 15MAR24,NLEN00000002,LFF,XEUE,1,"0,0000",EUR,"0,00",EUR,"0,00","0,0000","0,00","0,00","0,00",',
+            '15-03-2024,22:00,HEINEKEN,NL0000009165,EAM,XAMS,100,"18,0000",EUR,"-1800,00",EUR,"-1800,00","0,0000","0,00","0,00","-1800,00",',
+        ]),
+    );
+
+    expect(result.report.rows.reconciled).toBe(2);
+    expect(await getEffectiveTrades(db)).toMatchObject([{ source: "degiro", quantity: 100 }]);
 });
 
 it("rebuilds the ledger from production's files alone, instruments first, then oldest upload first, retrying a file that needs a later one", async () => {
