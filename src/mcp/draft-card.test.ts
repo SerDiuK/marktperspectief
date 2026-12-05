@@ -3,7 +3,7 @@ import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { JSDOM } from "jsdom";
 import { expect, it, vi } from "vitest";
 import { getEffectiveTrades, getOptionTrades } from "@/db/ledger";
-import { priceDaily, theses } from "@/db/schema";
+import { priceDaily, theses, valuations } from "@/db/schema";
 import { freshDb } from "@/db/test-db";
 import { draftCard, draftCardUri } from "./draft-card";
 import { buildServer } from "./server";
@@ -42,7 +42,7 @@ function frame() {
     };
 }
 
-it("keeps the confirm tools from the model and saves a trade, then a thesis, then a put, only through the card's Confirm button", async () => {
+it("keeps the confirm tools from the model, saves a trade, then a thesis, then a put, then a valuation only through the card's Confirm button, and lists the valuation in portfolio_summary", async () => {
     const database = await freshDb();
 
     await database.insert(priceDaily).values([
@@ -62,11 +62,13 @@ it("keeps the confirm tools from the model and saves a trade, then a thesis, the
     expect(meta).toMatchObject({
         add_transaction: { resourceUri: draftCardUri },
         propose_thesis: { resourceUri: draftCardUri },
+        propose_valuation: { resourceUri: draftCardUri },
         add_instrument: { resourceUri: draftCardUri },
         add_put: { resourceUri: draftCardUri },
         confirm_transaction: { visibility: ["app"] },
         confirm_put: { visibility: ["app"] },
         confirm_thesis: { visibility: ["app"] },
+        confirm_valuation: { visibility: ["app"] },
         confirm_instrument: { visibility: ["app"] },
     });
 
@@ -146,4 +148,39 @@ it("keeps the confirm tools from the model and saves a trade, then a thesis, the
     await vi.waitFor(() => expect(card()).toContain("Saved."));
 
     expect(await getOptionTrades(database)).toHaveLength(1);
+
+    const valuation = await client.callTool({
+        name: "propose_valuation",
+        arguments: {
+            instrument: "EXO",
+            discountRate: 0.09,
+            valuation: {
+                method: "nav_discount",
+                cases: {
+                    pessimistic: { value: 30, inputs: { nav: 40, discount: 0.25 } },
+                    realistic: { value: 38, inputs: { nav: 45, discount: 0.15 } },
+                    optimistic: { value: 47, inputs: { nav: 50, discount: 0.05 } },
+                },
+            },
+            actions: [{ side: "buy", price: 30, shares: 20 }],
+        },
+    });
+
+    await bridge.sendToolResult(valuation);
+    await vi.waitFor(() => expect(card()).toContain("Buy below"));
+
+    view.document.querySelector<HTMLButtonElement>("button.primary")?.click();
+    await vi.waitFor(() => expect(card()).toContain("Saved."));
+
+    expect(await database.$count(valuations)).toBe(1);
+
+    const summary = await client.callTool({ name: "portfolio_summary", arguments: {} });
+    const [{ text }] = summary.content as { text: string }[];
+
+    expect(JSON.parse(text).holdings).toEqual([
+        expect.objectContaining({
+            instrumentId: "exor",
+            valuation: expect.objectContaining({ method: "nav_discount" }),
+        }),
+    ]);
 });

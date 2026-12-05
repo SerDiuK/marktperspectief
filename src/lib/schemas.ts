@@ -86,6 +86,18 @@ const valuationMethod = z.discriminatedUnion("method", [
     }),
     z.object({ method: z.literal("other"), cases: valuationCases(z.record(z.string(), z.number())) }),
 ]);
+const discountRate = z.number().gt(0).lt(1).describe("As a fraction: 0.09 for 9%");
+const actions = z
+    .array(
+        z.object({
+            side,
+            price,
+            shares: quantity.optional(),
+            until: z.iso.date().optional(),
+            when: z.string().min(1).optional().describe("A condition in the user's words"),
+        }),
+    )
+    .describe("The prices to buy below or sell at, each with an optional share count, last date and condition");
 const enoughPillars = [
     ({ type, pillars }: { type: string; pillars: unknown[] }) => type === "avoid" || pillars.length >= 2,
     "A thesis needs two to four pillars; only avoid can have fewer",
@@ -151,22 +163,7 @@ export const chatEntry = z.discriminatedUnion("chat", [
     z.object({
         chat: z.literal("valuation"),
         draftId,
-        valuation: z
-            .object({
-                isin: z.string(),
-                date: z.iso.date(),
-                discountRate: z.number().gt(0).lt(1),
-                actions: z.array(
-                    z.object({
-                        side,
-                        price,
-                        shares: quantity.optional(),
-                        until: z.iso.date().optional(),
-                        when: z.string().min(1).optional(),
-                    }),
-                ),
-            })
-            .and(valuationMethod),
+        valuation: z.object({ isin: z.string(), date: z.iso.date(), discountRate, actions }).and(valuationMethod),
     }),
 ]);
 
@@ -187,6 +184,17 @@ export type TransactionInput = z.infer<typeof transactionInput>;
 export const thesisInput = z.object({ instrument, type, pillars, reason }).refine(...enoughPillars);
 
 export type ThesisInput = z.infer<typeof thesisInput>;
+
+export const valuationInput = z.object({
+    instrument,
+    discountRate,
+    valuation: valuationMethod.describe(
+        "The method and its pessimistic, realistic and optimistic cases, each with its value and the inputs the method sets; rates as fractions",
+    ),
+    actions,
+});
+
+export type ValuationInput = z.infer<typeof valuationInput>;
 
 export const instrumentInput = z.object({
     isin: isin.describe("The security's current ISIN"),
