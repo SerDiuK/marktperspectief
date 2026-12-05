@@ -12,7 +12,14 @@ import { ingestRaw } from "@/lib/import/ingest";
 import { isinIndex, optionCodeIndex } from "@/lib/import/instruments";
 import { euroTrades, loadStockDividends, loadToEur } from "@/lib/portfolio/ledger";
 import { refreshDerived } from "@/lib/portfolio/refresh";
-import type { ChatEntry, InstrumentInput, PutInput, ThesisInput, TransactionInput } from "@/lib/schemas";
+import type {
+    ChatEntry,
+    InstrumentInput,
+    PutInput,
+    ThesisInput,
+    TransactionInput,
+    ValuationInput,
+} from "@/lib/schemas";
 
 async function findInstruments(db: Db, query: string) {
     const [rows, isins, codes] = await Promise.all([db.select().from(instruments), isinIndex(db), optionCodeIndex(db)]);
@@ -79,7 +86,13 @@ async function saveDraft(db: Db, entry: ChatEntry, now: Date) {
     return expiresAt;
 }
 
-const draftNames = { add: "trade", put: "put", thesis: "thesis", instruments: "instrument" } as const;
+const draftNames = {
+    add: "trade",
+    put: "put",
+    thesis: "thesis",
+    valuation: "valuation",
+    instruments: "instrument",
+} as const;
 
 async function openDraft(db: Db, draftId: string, kind: keyof typeof draftNames, now: Date) {
     const [draft] = await db.select().from(chatDrafts).where(eq(chatDrafts.id, draftId));
@@ -352,6 +365,31 @@ export async function confirmThesis(db: Db, draftId: string, now: Date) {
     return ingestRaw(db, {
         name: `${draftId}.thesis.json`,
         bytes: new TextEncoder().encode(await openDraft(db, draftId, "thesis", now)),
+    });
+}
+
+export async function proposeValuation(
+    db: Db,
+    { instrument: query, valuation: method, ...input }: ValuationInput,
+    now: Date,
+) {
+    const match = await findInstrument(db, query);
+
+    if ("candidates" in match) return match;
+
+    const { instrument } = match;
+    const valuation = { isin: instrument.isin, date: ownerDate(now), ...input, ...method };
+    const draftId = randomUUID();
+    const expiresAt = await saveDraft(db, { chat: "valuation", draftId, valuation }, now);
+
+    return { draftId, expiresAt, instrument: instrument.name, currency: instrument.currency, ...valuation };
+}
+
+export async function confirmValuation(db: Db, draftId: string, now: Date) {
+    return ingestRaw(db, {
+        name: `${draftId}.valuation.json`,
+        bytes: new TextEncoder().encode(await openDraft(db, draftId, "valuation", now)),
+        chat: true,
     });
 }
 

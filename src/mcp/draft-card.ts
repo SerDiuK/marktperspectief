@@ -22,6 +22,9 @@ h1 { font-size: var(--font-heading-sm-size, 18px); font-weight: var(--font-weigh
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
 dt { color: var(--color-text-secondary, GrayText); }
 dd { font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { font-weight: inherit; text-align: right; padding: 2px 0 2px 16px; }
+tr > :first-child { text-align: left; padding-left: 0; }
 ol, ul { padding-left: 1.25em; display: flex; flex-direction: column; gap: 6px; }
 .note { color: var(--color-text-secondary, GrayText); }
 .warning { color: var(--color-text-warning, CanvasText); border-left: 2px solid currentColor; padding-left: 8px; }
@@ -38,7 +41,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 (() => {
     const protocolVersion = "2026-01-26";
     const confirmTools = {
-        trade: "confirm_transaction", put: "confirm_put", thesis: "confirm_thesis", instrument: "confirm_instrument",
+        trade: "confirm_transaction", put: "confirm_put", thesis: "confirm_thesis", valuation: "confirm_valuation",
+        instrument: "confirm_instrument",
     };
     const putSides = { sell: "Sell put", buy: "Buy back put", expired: "Put expired", assigned: "Put assigned" };
     const brokers = { degiro: "DEGIRO", saxo: "Saxo" };
@@ -46,6 +50,16 @@ button:disabled { opacity: 0.5; cursor: default; }
         compounder: "Compounder", bargain: "Bargain", cigar_butt: "Cigar butt", cyclical: "Cyclical",
         asset_play: "Asset play", avoid: "Avoid", core: "Core",
     };
+    const methods = {
+        owner_earnings: "Owner earnings", mid_cycle: "Mid-cycle earnings", nav_discount: "NAV discount",
+        dividends: "Dividends", other: "Other",
+    };
+    const cases = [["pessimistic", "Pessimistic"], ["realistic", "Realistic"], ["optimistic", "Optimistic"]];
+    const inputs = new Map([
+        ["ownerEarnings", ["Owner earnings", "price"]], ["growth", ["Growth", "rate"]],
+        ["terminalGrowth", ["Terminal growth", "rate"]], ["eps", ["EPS", "price"]], ["pe", ["P/E", "times"]],
+        ["nav", ["NAV", "price"]], ["discount", ["Discount", "rate"]], ["dividend", ["Dividend", "price"]],
+    ]);
     const card = document.getElementById("card");
     const pending = new Map();
     let nextId = 1;
@@ -84,6 +98,7 @@ button:disabled { opacity: 0.5; cursor: default; }
     const number = (value, options) => new Intl.NumberFormat(host.locale, options).format(value);
     const money = (value, currency) => number(value, { style: "currency", currency });
     const shares = (value) => number(value, { maximumFractionDigits: 6 });
+    const rate = (value) => number(value, { style: "percent", maximumFractionDigits: 2 });
     const time = (iso) =>
         new Intl.DateTimeFormat(host.locale, { timeStyle: "short", timeZone: host.timeZone }).format(new Date(iso));
 
@@ -172,6 +187,49 @@ button:disabled { opacity: 0.5; cursor: default; }
                 el("h1", draft.instrument),
                 ...(draft.pillars.length ? [pillars] : []),
                 el("p", draft.reason),
+            ];
+        }
+
+        if (draft.kind === "valuation") {
+            const price = (value) => money(value, draft.currency);
+            const formats = { price, rate, times: (value) => number(value) + "×", number };
+            const table = el("table");
+            const row = (label, cells, className) => {
+                const line = el("tr", undefined, className);
+
+                line.append(el("th", label), ...cells.map((cell) => el("td", cell)));
+                table.append(line);
+            };
+            const names = [...new Set(cases.flatMap(([key]) => Object.keys(draft.cases[key].inputs)))];
+            const actions = el("ul");
+
+            row("", cases.map(([, label]) => label), "note");
+            row("Value", cases.map(([key]) => price(draft.cases[key].value)));
+
+            for (const name of names) {
+                const [label, format] = inputs.get(name) ?? [name, "number"];
+
+                row(label, cases.map(([key]) => {
+                    const values = draft.cases[key].inputs;
+
+                    return Object.hasOwn(values, name) ? formats[format](values[name]) : "—";
+                }), "note");
+            }
+
+            for (const { side, price: at, shares: count, until, when } of draft.actions) {
+                actions.append(el("li", [
+                    side === "buy" ? "Buy below " + price(at) : (count ? "Sell at " : "Sell all at ") + price(at),
+                    count === undefined ? "" : shares(count) + (count === 1 ? " share" : " shares"),
+                    until ? "until " + until : "",
+                    when,
+                ].filter(Boolean).join(" · ")));
+            }
+
+            return [
+                el("p", "Valuation · " + (methods[draft.method] ?? draft.method) + " at " + rate(draft.discountRate), "eyebrow"),
+                el("h1", draft.instrument),
+                table,
+                ...(draft.actions.length ? [actions] : []),
             ];
         }
 

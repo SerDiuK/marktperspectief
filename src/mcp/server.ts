@@ -4,9 +4,10 @@ import type { Db } from "@/db/connect";
 import { getPendingChatPuts, getPendingChatTrades } from "@/db/ledger";
 import { ownerDate } from "@/lib/dates";
 import { syncMarketData } from "@/lib/market/sync";
+import { loadValuations } from "@/lib/portfolio/holding";
 import { loadPortfolio } from "@/lib/portfolio/load";
 import { refreshDerived } from "@/lib/portfolio/refresh";
-import { draftInput, instrumentInput, putInput, thesisInput, transactionInput } from "@/lib/schemas";
+import { draftInput, instrumentInput, putInput, thesisInput, transactionInput, valuationInput } from "@/lib/schemas";
 import {
     addInstrument,
     addPut,
@@ -15,7 +16,9 @@ import {
     confirmPut,
     confirmThesis,
     confirmTransaction,
+    confirmValuation,
     proposeThesis,
+    proposeValuation,
     undoChatTransaction,
 } from "./chat";
 import { draftCard, draftCardUri } from "./draft-card";
@@ -34,9 +37,9 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         { name: "marktperspectief", version: "0.1.0" },
         {
             instructions: [
-                "Amounts are in EUR at ECB rates unless a field names another currency. A trade, a put, a thesis or a new instrument is recorded in two steps: add_transaction, add_put, propose_thesis or add_instrument returns a preview and keeps it as a draft, and nothing is saved until the user confirms that draft.",
+                "Amounts are in EUR at ECB rates unless a field names another currency. A trade, a put, a thesis, a valuation or a new instrument is recorded in two steps: add_transaction, add_put, propose_thesis, propose_valuation or add_instrument returns a preview and keeps it as a draft, and nothing is saved until the user confirms that draft.",
                 modelConfirms
-                    ? "Call confirm_transaction, confirm_put, confirm_thesis or confirm_instrument only after the user has agreed to that preview in a message of their own."
+                    ? "Call confirm_transaction, confirm_put, confirm_thesis, confirm_valuation or confirm_instrument only after the user has agreed to that preview in a message of their own."
                     : "The preview shows as a card and only its Confirm button saves it, so ask the user to press it.",
                 "Mention every warning in the preview.",
             ].join(" "),
@@ -48,14 +51,15 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         {
             title: "Portfolio summary",
             description:
-                "The overview (value, day change, estimated dividends, and for each of the chart's ranges: total return and its parts, the money-weighted return and that of the same flows in the Stoxx 600, the time-weighted returns of both, annualised when the range is 1Y or longer), the date of the latest prices, and the open positions: shares, FIFO average price and the last closes in the listing's currency; 1-day change; cost, value, unrealised result and estimated dividends for the next 12 months in EUR; weight; the date the current holding period began; and the current thesis (type, pillars, the reason and the date it was written), or null. chatTrades are trades and chatPuts are puts confirmed in chat that the broker's export hasn't replaced yet.",
+                "The overview (value, day change, estimated dividends, and for each of the chart's ranges: total return and its parts, the money-weighted return and that of the same flows in the Stoxx 600, the time-weighted returns of both, annualised when the range is 1Y or longer), the date of the latest prices, and the open positions: shares, FIFO average price and the last closes in the listing's currency; 1-day change; cost, value, unrealised result and estimated dividends for the next 12 months in EUR; weight; the date the current holding period began; the current thesis (type, pillars, the reason and the date it was written), or null; and the current valuation (method, discount rate, the three cases with their inputs, the prices to act at and its date), or null, whose amounts are per share in the listing's currency. chatTrades are trades and chatPuts are puts confirmed in chat that the broker's export hasn't replaced yet.",
             annotations: { readOnlyHint: true },
         },
         async () => {
-            const [{ overview, asOf, holdings }, pending, pendingPuts] = await Promise.all([
+            const [{ overview, asOf, holdings }, pending, pendingPuts, valuations] = await Promise.all([
                 loadPortfolio(db),
                 getPendingChatTrades(db),
                 getPendingChatPuts(db),
+                loadValuations(db),
             ]);
             const chatTrades = pending.map(
                 ({ externalKey, instrumentId, broker, side, tradeDate, quantity, price, currency }) => ({
@@ -83,7 +87,16 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
                 }),
             );
 
-            return json({ overview, asOf, holdings, chatTrades, chatPuts });
+            return json({
+                overview,
+                asOf,
+                holdings: holdings.map((holding) => ({
+                    ...holding,
+                    valuation: valuations.get(holding.instrumentId) ?? null,
+                })),
+                chatTrades,
+                chatPuts,
+            });
         },
     );
 
@@ -195,6 +208,32 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
 
     registerAppTool(
         server,
+        "propose_valuation",
+        {
+            title: "Propose a valuation",
+            description:
+                "Checks a valuation of an instrument, held or not, and returns it as a preview, kept as a draft for 30 minutes. Nothing is saved until the user confirms it. Values, amounts among the inputs and the prices to act at are per share in the listing's currency. A saved valuation replaces the instrument's current one whole, so a change sends every case and price again. When the instrument matches several securities, it returns them as candidates and makes no draft.",
+            inputSchema: valuationInput,
+            _meta: withCard,
+        },
+        async (input) => forCard({ kind: "valuation", ...(await proposeValuation(db, input, now())) }),
+    );
+
+    registerAppTool(
+        server,
+        "confirm_valuation",
+        {
+            title: "Confirm a valuation",
+            description:
+                "Saves a draft from propose_valuation as the instrument's current valuation. Call it only after the user has agreed to the preview.",
+            inputSchema: draftInput,
+            _meta: confirmMeta,
+        },
+        async ({ draftId }) => forCard(await confirmValuation(db, draftId, now())),
+    );
+
+    registerAppTool(
+        server,
         "add_instrument",
         {
             title: "Add an instrument",
@@ -223,7 +262,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         server,
         "Draft card",
         draftCardUri,
-        { description: "A draft trade, put, thesis or instrument with a Confirm button" },
+        { description: "A draft trade, put, thesis, valuation or instrument with a Confirm button" },
         async () => ({
             contents: [
                 {

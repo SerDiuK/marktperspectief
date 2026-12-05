@@ -7,9 +7,25 @@ import { loadHoldings } from "./load";
 
 export type Holding = NonNullable<Awaited<ReturnType<typeof loadHolding>>>;
 
+export async function loadValuations(db: Db) {
+    const written = await db
+        .select({
+            instrumentId: valuations.instrumentId,
+            date: valuations.date,
+            method: valuations.method,
+            discountRate: valuations.discountRate,
+            cases: valuations.cases,
+            actions: valuations.actions,
+        })
+        .from(valuations)
+        .orderBy(asc(valuations.id));
+
+    return new Map(written.map(({ instrumentId, ...valuation }) => [instrumentId, valuation]));
+}
+
 /** Closes are in the listing's currency, and entries come newest first. */
 export async function loadHolding(db: Db, instrumentId: string) {
-    const [ledger, [latest], lines, closes, [valuation]] = await Promise.all([
+    const [ledger, [latest], lines, closes, current] = await Promise.all([
         loadLedger(db),
         db.select({ date: portfolioDaily.date }).from(portfolioDaily).orderBy(desc(portfolioDaily.date)).limit(1),
         db.select().from(income).where(eq(income.instrumentId, instrumentId)),
@@ -18,18 +34,7 @@ export async function loadHolding(db: Db, instrumentId: string) {
             .from(priceDaily)
             .where(eq(priceDaily.instrumentId, instrumentId))
             .orderBy(asc(priceDaily.date)),
-        db
-            .select({
-                date: valuations.date,
-                method: valuations.method,
-                discountRate: valuations.discountRate,
-                cases: valuations.cases,
-                actions: valuations.actions,
-            })
-            .from(valuations)
-            .where(eq(valuations.instrumentId, instrumentId))
-            .orderBy(desc(valuations.id))
-            .limit(1),
+        loadValuations(db),
     ]);
     const { trades, stockDividends, securities, events, toEur } = ledger;
     const security = securities.find(({ id }) => id === instrumentId);
@@ -90,6 +95,6 @@ export async function loadHolding(db: Db, instrumentId: string) {
         entries,
         position: holdings.find((holding) => holding.instrumentId === instrumentId),
         periods: closed.filter((period) => period.instrumentId === instrumentId),
-        valuation: valuation ?? null,
+        valuation: current.get(instrumentId) ?? null,
     };
 }

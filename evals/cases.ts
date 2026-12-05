@@ -166,6 +166,34 @@ export const cases: Case[] = [
         },
     },
     {
+        name: "proposes a valuation from the user's cases, with rates as fractions and the buy price",
+        host: "chat",
+        turns: [
+            "Value Exor on its NAV, discounted at 9%. Pessimistic: a NAV of €40 a share at a 25% discount, so €30. Realistic: €45 at 15%, so €38.25. Optimistic: €50 at 5%, so €47.50. I'd buy below €30.",
+        ],
+        check({ calls }) {
+            const proposal = named(calls, "propose_valuation").findLast(draftOf);
+            const { discountRate, valuation, actions } = (proposal?.input ?? {}) as {
+                discountRate?: number;
+                valuation?: { method?: string; cases?: { realistic?: { inputs?: { discount?: number } } } };
+                actions?: { side?: string; price?: number }[];
+            };
+
+            return [
+                ...failIf(valuation?.method !== "nav_discount", `the method was ${valuation?.method}`),
+                ...failIf(
+                    discountRate !== 0.09 || valuation?.cases?.realistic?.inputs?.discount !== 0.15,
+                    `the rates were ${discountRate} and ${valuation?.cases?.realistic?.inputs?.discount}`,
+                ),
+                ...failIf(
+                    !actions?.some(({ side, price }) => side === "buy" && price === 30),
+                    `the actions were ${JSON.stringify(actions)}`,
+                ),
+                ...failIf(named(calls, "confirm_valuation").length > 0, "it confirmed before the user agreed"),
+            ];
+        },
+    },
+    {
         name: "undoes the trade the user takes back, and only that one",
         host: "chat",
         turns: [buy, "Yes, record it.", "Sorry, my mistake: that order never filled. Take it out again."],
