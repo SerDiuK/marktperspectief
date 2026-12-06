@@ -97,6 +97,7 @@ const actions = z
             when: z.string().min(1).optional().describe("A condition in the user's words"),
         }),
     )
+    .default([])
     .describe("The prices to buy below or sell at, each with an optional share count, last date and condition");
 const enoughPillars = [
     ({ type, pillars }: { type: string; pillars: unknown[] }) => type === "avoid" || pillars.length >= 2,
