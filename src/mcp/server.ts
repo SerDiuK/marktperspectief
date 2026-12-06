@@ -212,7 +212,7 @@ export function buildServer(db: Db, { modelConfirms = false, now = () => new Dat
         {
             title: "Propose a valuation",
             description:
-                "Checks a valuation of an instrument, held or not, and returns it as a preview, kept as a draft for 30 minutes. Nothing is saved until the user confirms it. Values, amounts among the inputs and the prices to act at are per share in the listing's currency. A saved valuation replaces the instrument's current one whole, so a change sends every case and price again. When the instrument matches several securities, it returns them as candidates and makes no draft.",
+                "Checks a valuation of an instrument and returns it as a preview, kept as a draft for 30 minutes. Nothing is saved until the user confirms it. Values, amounts among the inputs and the prices to act at are per share in the listing's currency. A saved valuation replaces the instrument's current one whole, so a change sends every case and price again: portfolio_summary has each holding's current valuation, and for any other instrument ask the user for it. When the instrument matches several securities, it returns them as candidates and makes no draft.",
             inputSchema: valuationInput,
             _meta: withCard,
         },

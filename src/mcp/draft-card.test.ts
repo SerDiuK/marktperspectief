@@ -3,7 +3,7 @@ import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { JSDOM } from "jsdom";
 import { expect, it, vi } from "vitest";
 import { getEffectiveTrades, getOptionTrades } from "@/db/ledger";
-import { priceDaily, theses, valuations } from "@/db/schema";
+import { priceDaily, theses } from "@/db/schema";
 import { freshDb } from "@/db/test-db";
 import { draftCard, draftCardUri } from "./draft-card";
 import { buildServer } from "./server";
@@ -155,11 +155,11 @@ it("keeps the confirm tools from the model, saves a trade, then a thesis, then a
             instrument: "EXO",
             discountRate: 0.09,
             valuation: {
-                method: "nav_discount",
+                method: "other",
                 cases: {
-                    pessimistic: { value: 30, inputs: { nav: 40, discount: 0.25 } },
-                    realistic: { value: 38, inputs: { nav: 45, discount: 0.15 } },
-                    optimistic: { value: 47, inputs: { nav: 50, discount: 0.05 } },
+                    pessimistic: { value: 30, inputs: { nav: 40, constructor: 0.25 } },
+                    realistic: { value: 38, inputs: { nav: 45, constructor: 0.15 } },
+                    optimistic: { value: 47, inputs: { nav: 50 } },
                 },
             },
             actions: [{ side: "buy", price: 30, shares: 20 }],
@@ -169,10 +169,14 @@ it("keeps the confirm tools from the model, saves a trade, then a thesis, then a
     await bridge.sendToolResult(valuation);
     await vi.waitFor(() => expect(card()).toContain("Buy below"));
 
+    const named = [...view.document.querySelectorAll("tr")].find(
+        (row) => row.firstChild?.textContent === "constructor",
+    );
+
+    expect(named?.lastChild?.textContent).toBe("—");
+
     view.document.querySelector<HTMLButtonElement>("button.primary")?.click();
     await vi.waitFor(() => expect(card()).toContain("Saved."));
-
-    expect(await database.$count(valuations)).toBe(1);
 
     const summary = await client.callTool({ name: "portfolio_summary", arguments: {} });
     const [{ text }] = summary.content as { text: string }[];
@@ -180,7 +184,7 @@ it("keeps the confirm tools from the model, saves a trade, then a thesis, then a
     expect(JSON.parse(text).holdings).toEqual([
         expect.objectContaining({
             instrumentId: "exor",
-            valuation: expect.objectContaining({ method: "nav_discount" }),
+            valuation: expect.objectContaining({ method: "other" }),
         }),
     ]);
 });

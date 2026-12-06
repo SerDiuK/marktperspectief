@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { asc } from "drizzle-orm";
 import { connect, type Db, localConnection, tursoConnection } from "../src/db/connect";
 import { getEffectiveTrades, getOptionTrades } from "../src/db/ledger";
 import { corporateActions, fees, income, instrumentAliases, theses, valuations } from "../src/db/schema";
@@ -9,22 +10,38 @@ import { refreshDerived } from "../src/lib/portfolio/refresh";
 const local = connect(localConnection);
 const production = connect(tursoConnection());
 
+const newestByInstrument = (rows: { instrumentId: string; externalKey: string }[]) =>
+    [...new Map(rows.map(({ instrumentId, externalKey }) => [instrumentId, externalKey]))].sort();
+
 async function ledgerHash(db: Db) {
-    const tables = await Promise.all([
-        getEffectiveTrades(db),
-        getOptionTrades(db),
-        db.select().from(income),
-        db.select().from(fees),
-        db.select().from(corporateActions),
-        db.select().from(instrumentAliases),
-        db.select().from(theses),
-        db.select().from(valuations),
+    const [tables, writtenTheses, writtenValuations] = await Promise.all([
+        Promise.all([
+            getEffectiveTrades(db),
+            getOptionTrades(db),
+            db.select().from(income),
+            db.select().from(fees),
+            db.select().from(corporateActions),
+            db.select().from(instrumentAliases),
+            db.select().from(theses),
+            db.select().from(valuations),
+        ]),
+        db
+            .select({ instrumentId: theses.instrumentId, externalKey: theses.externalKey })
+            .from(theses)
+            .orderBy(asc(theses.id)),
+        db
+            .select({ instrumentId: valuations.instrumentId, externalKey: valuations.externalKey })
+            .from(valuations)
+            .orderBy(asc(valuations.id)),
     ]);
     const rows = tables.flatMap((table, index) =>
         table.map((row) => JSON.stringify({ ...row, table: index, id: null, rawImportId: null })),
     );
+    const current = JSON.stringify([newestByInstrument(writtenTheses), newestByInstrument(writtenValuations)]);
 
-    return createHash("sha256").update(rows.sort().join("\n")).digest("hex");
+    return createHash("sha256")
+        .update([...rows.sort(), current].join("\n"))
+        .digest("hex");
 }
 
 rebuild(local)
