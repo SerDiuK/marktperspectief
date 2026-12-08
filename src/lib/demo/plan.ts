@@ -101,7 +101,17 @@ export const demoInstruments = [
     },
 ] as const;
 
+// Watched, never traded, so it stays out of the instruments file that marks the
+// demo's database, and the deployed demo keeps recognising its own.
+export const demoWatched = [
+    { id: "hermes", isin: "FR0000052292", name: "Hermès", currency: "EUR", yahooSymbol: "RMS.PA" },
+] as const;
+
 export type DemoInstrumentId = (typeof demoInstruments)[number]["id"];
+
+type DemoId = DemoInstrumentId | (typeof demoWatched)[number]["id"];
+
+export const demoIsin = (id: DemoId) => [...demoInstruments, ...demoWatched].find((row) => row.id === id)!.isin;
 
 export const monthlyBuy = { id: "vanguard-ftse-all-world", from: "2021-02-01", euros: 400 } as const;
 
@@ -132,12 +142,21 @@ export const demoPuts = [
     { date: "2026-05-11", outOfTheMoney: 0.08, premium: 1.6, expiry: "2026-12-18" },
 ];
 
-export const demoTheses: (Omit<Thesis, "isin"> & { id: DemoInstrumentId })[] = [
+export const demoTheses: (Omit<Thesis, "isin"> & { id: DemoId })[] = [
     {
         id: "vanguard-ftse-all-world",
         date: "2021-02-01",
         type: "core",
-        pillars: [],
+        pillars: [
+            {
+                claim: "The world market keeps compounding at about its long-run rate",
+                wrongIf: "Never sold on that: a downturn is a month to buy more",
+            },
+            {
+                claim: "It stays among the cheapest ways to own the whole market",
+                wrongIf: "A fund with the same index costs less or taxes better",
+            },
+        ],
         reason: "The base of the portfolio: the whole world market for 0.22% a year, bought every month whatever the news.",
     },
     {
@@ -246,5 +265,52 @@ export const demoTheses: (Omit<Thesis, "isin"> & { id: DemoInstrumentId })[] = [
             },
         ],
         reason: "A mediocre business at four times earnings. One more puff, then out.",
+    },
+    {
+        id: "hermes",
+        date: "2026-06-02",
+        type: "compounder",
+        pillars: [
+            {
+                claim: "Scarcity keeps the Birkin's waiting list, so prices rise faster than costs",
+                wrongIf: "Leather goods grow slower than the luxury market for two years",
+            },
+            {
+                claim: "The family keeps control and keeps the brand out of logos and discounts",
+                wrongIf: "The family's stake falls below 50%",
+            },
+        ],
+        reason: "The best business in luxury, never cheap. Watch for a sell-off in the sector.",
+    },
+];
+
+// Each case's value and each action's price as a multiple of the last close at
+// load, so the demo's matrices stay near today's prices; EPS is the value over
+// the case's P/E.
+export const demoValuations: {
+    id: DemoId;
+    cases: Record<"pessimistic" | "realistic" | "optimistic", { multiple: number; pe: number }>;
+    actions: { side: "buy" | "sell"; multiple: number; shares?: number }[];
+}[] = [
+    {
+        id: "hermes",
+        cases: {
+            pessimistic: { multiple: 0.6, pe: 35 },
+            realistic: { multiple: 0.9, pe: 45 },
+            optimistic: { multiple: 1.3, pe: 55 },
+        },
+        actions: [{ side: "buy", multiple: 0.85, shares: 2 }],
+    },
+    {
+        id: "heineken",
+        cases: {
+            pessimistic: { multiple: 0.8, pe: 14 },
+            realistic: { multiple: 1.15, pe: 18 },
+            optimistic: { multiple: 1.4, pe: 21 },
+        },
+        actions: [
+            { side: "buy", multiple: 0.9, shares: 20 },
+            { side: "sell", multiple: 1.35 },
+        ],
     },
 ];

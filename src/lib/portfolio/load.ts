@@ -22,6 +22,22 @@ const after = (points: Point[], date: string) =>
 
 export type Portfolio = Awaited<ReturnType<typeof loadPortfolio>>;
 
+/** Each instrument's current thesis: the newest by id. */
+export async function loadTheses(db: Db) {
+    const written = await db
+        .select({
+            instrumentId: theses.instrumentId,
+            date: theses.date,
+            type: theses.type,
+            pillars: theses.pillars,
+            reason: theses.reason,
+        })
+        .from(theses)
+        .orderBy(asc(theses.id));
+
+    return new Map(written.map(({ instrumentId, ...thesis }) => [instrumentId, thesis]));
+}
+
 /**
  * recentCloses are the three months before the last close, in the listing's
  * currency.
@@ -58,24 +74,14 @@ export async function loadHoldings(
     const closes = new Map<string, { date: string; close: number }[]>();
     const priced = [...open.map(([id]) => id), ...puts.filter((put) => put.open).map((put) => put.instrumentId)];
     const quoted = priced.filter((id) => securityOf(id).yahooSymbol);
-    const [latest, written] = await Promise.all([
+    const [latest, current] = await Promise.all([
         db
             .select({ instrumentId: priceDaily.instrumentId, date: max(priceDaily.date) })
             .from(priceDaily)
             .where(inArray(priceDaily.instrumentId, quoted))
             .groupBy(priceDaily.instrumentId),
-        db
-            .select({
-                instrumentId: theses.instrumentId,
-                date: theses.date,
-                type: theses.type,
-                pillars: theses.pillars,
-                reason: theses.reason,
-            })
-            .from(theses)
-            .orderBy(asc(theses.id)),
+        loadTheses(db),
     ]);
-    const current = new Map(written.map(({ instrumentId, ...thesis }) => [instrumentId, thesis]));
     const recent = latest.length
         ? await db
               .select({

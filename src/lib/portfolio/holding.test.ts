@@ -99,3 +99,18 @@ it("lists a sold and re-bought holding's trades and dividends newest first in eu
     ]);
     expect(holding?.closes.map(({ date }) => date)).toEqual(["2018-07-04", "2022-07-25"]);
 });
+
+it("opens an instrument never traded with its last year of closes", async () => {
+    const db = await freshDb();
+
+    await db.insert(priceDaily).values([
+        { instrumentId: "lvmh", date: "2025-12-05", close: 520 },
+        { instrumentId: "lvmh", date: "2025-12-09", close: 530 },
+        { instrumentId: "lvmh", date: "2026-12-08", close: 600 },
+    ]);
+
+    const holding = await loadHolding(db, "lvmh");
+
+    expect(holding?.closes.map(({ date }) => date)).toEqual(["2025-12-09", "2026-12-08"]);
+    expect(holding?.entries).toEqual([]);
+});
