@@ -11,9 +11,12 @@ import { type HoldingRow, HoldingsTable } from "@/features/portfolio/holdings-ta
 import { Options } from "@/features/portfolio/options";
 import { Performance } from "@/features/portfolio/performance";
 import type { ChartPoint } from "@/features/portfolio/portfolio-chart";
+import { Watchlist } from "@/features/portfolio/watchlist";
 import { SiteHeader } from "@/features/site-header/site-header";
 import { isSignedIn } from "@/lib/auth";
+import { ownerDate } from "@/lib/dates";
 import { loadPortfolio, type Portfolio } from "@/lib/portfolio/load";
+import { loadWatchlist } from "@/lib/portfolio/watchlist";
 
 function toRow(holding: Portfolio["holdings"][number]): HoldingRow {
     const { recentCloses } = holding;
@@ -73,6 +76,11 @@ async function PortfolioSections() {
     if (!(await isSignedIn(await headers()))) redirect("/login");
 
     const { overview, series, asOf, holdings, closed, puts, dividends } = await loadPortfolio(db);
+    const watched = await loadWatchlist(
+        db,
+        new Set(holdings.map(({ instrumentId }) => instrumentId)),
+        ownerDate(new Date()),
+    );
 
     if (!holdings.length && !closed.length && !puts.length) {
         return (
@@ -101,6 +109,7 @@ async function PortfolioSections() {
                 <Dividends years={dividends} estimatedEur={overview.estimatedDividendsEur} />
             )}
             {puts.length > 0 && <Options puts={puts} />}
+            {watched.length > 0 && <Watchlist watched={watched} />}
         </>
     );
 }

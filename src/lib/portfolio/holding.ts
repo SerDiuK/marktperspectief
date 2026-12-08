@@ -1,9 +1,10 @@
 import { asc, desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/connect";
 import { income, portfolioDaily, priceDaily, valuations } from "@/db/schema";
+import { addDays } from "@/lib/dates";
 import { fromMicro } from "@/lib/engine/money";
 import { euroIncome, euroTrades, loadLedger, payments } from "./ledger";
-import { loadHoldings } from "./load";
+import { loadHoldings, loadTheses } from "./load";
 
 export type Holding = NonNullable<Awaited<ReturnType<typeof loadHolding>>>;
 
@@ -23,9 +24,12 @@ export async function loadValuations(db: Db) {
     return new Map(written.map(({ instrumentId, ...valuation }) => [instrumentId, valuation]));
 }
 
-/** Closes are in the listing's currency, and entries come newest first. */
+/**
+ * Closes are in the listing's currency, from the first trade, or over the last
+ * year for an instrument never traded, and entries come newest first.
+ */
 export async function loadHolding(db: Db, instrumentId: string) {
-    const [ledger, [latest], lines, closes, current] = await Promise.all([
+    const [ledger, [latest], lines, closes, current, theses] = await Promise.all([
         loadLedger(db),
         db.select({ date: portfolioDaily.date }).from(portfolioDaily).orderBy(desc(portfolioDaily.date)).limit(1),
         db.select().from(income).where(eq(income.instrumentId, instrumentId)),
@@ -35,15 +39,18 @@ export async function loadHolding(db: Db, instrumentId: string) {
             .where(eq(priceDaily.instrumentId, instrumentId))
             .orderBy(asc(priceDaily.date)),
         loadValuations(db),
+        loadTheses(db),
     ]);
     const { trades, stockDividends, securities, events, toEur } = ledger;
     const security = securities.find(({ id }) => id === instrumentId);
     const own = trades.filter((trade) => trade.instrumentId === instrumentId);
 
-    if (!security || !own.length) return null;
+    if (!security) return null;
 
     const { holdings, closed } = await loadHoldings(db, ledger, latest?.date);
     const payouts = payments(lines);
+    const lastClose = closes.at(-1)?.date;
+    const yearBefore = lastClose ? addDays(lastClose, -365) : "";
     const ownStockDividends = stockDividends.filter((dividend) => dividend.instrumentId === instrumentId);
     const euros = euroTrades(own, toEur);
     const dividends = euroIncome(payouts, {
@@ -91,10 +98,11 @@ export async function loadHolding(db: Db, instrumentId: string) {
         name: security.name,
         symbol: security.yahooSymbol,
         currency: security.currency,
-        closes: security.yahooSymbol ? closes.filter(({ date }) => date >= own[0].tradeDate) : [],
+        closes: security.yahooSymbol ? closes.filter(({ date }) => date >= (own[0]?.tradeDate ?? yearBefore)) : [],
         entries,
         position: holdings.find((holding) => holding.instrumentId === instrumentId),
         periods: closed.filter((period) => period.instrumentId === instrumentId),
         valuation: current.get(instrumentId) ?? null,
+        thesis: theses.get(instrumentId) ?? null,
     };
 }

@@ -170,7 +170,7 @@ function Stat({ label, children }: { label: string; children: React.ReactNode })
 }
 
 export function HoldingPanel({
-    holding: { instrumentId, name, symbol, currency, closes, entries, position, periods, valuation },
+    holding: { instrumentId, name, symbol, currency, closes, entries, position, periods, valuation, thesis },
     askable,
 }: {
     holding: Holding;
@@ -184,59 +184,62 @@ export function HoldingPanel({
         (kind === "buy" || kind === "sell") && price !== null ? [{ date, side: kind, price }] : [],
     );
     const realised = periods.reduce((sum, { realisedEur }) => sum + realisedEur, 0);
-    const thesis = position?.thesis;
     const overview = (
         <>
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-4.5 sm:grid-cols-3">
-                {position ? (
-                    <>
-                        <Stat label="Value">
-                            {position.valueEur === null ? (
-                                "—"
-                            ) : (
-                                <Money>{formatEur(position.valueEur, { digits: 0 })}</Money>
-                            )}
-                        </Stat>
-                        <Stat label="Shares">
-                            <Money>{formatShares(position.shares)}</Money>
-                        </Stat>
-                        <Stat label="Avg cost">{formatPrice(position.avgPrice, currency)}</Stat>
-                        <Stat label="Unrealised">
-                            {position.unrealisedEur === null || position.unrealisedPct === null ? (
-                                "—"
-                            ) : (
-                                <Change value={position.unrealisedEur}>
-                                    <Money>{formatEur(position.unrealisedEur, { digits: 0, signed: true })}</Money>{" "}
-                                    {formatPercent(position.unrealisedPct, { signed: true })}
+            {(position || periods.length > 0) && (
+                <dl className="grid grid-cols-2 gap-x-6 gap-y-4.5 sm:grid-cols-3">
+                    {position ? (
+                        <>
+                            <Stat label="Value">
+                                {position.valueEur === null ? (
+                                    "—"
+                                ) : (
+                                    <Money>{formatEur(position.valueEur, { digits: 0 })}</Money>
+                                )}
+                            </Stat>
+                            <Stat label="Shares">
+                                <Money>{formatShares(position.shares)}</Money>
+                            </Stat>
+                            <Stat label="Avg cost">{formatPrice(position.avgPrice, currency)}</Stat>
+                            <Stat label="Unrealised">
+                                {position.unrealisedEur === null || position.unrealisedPct === null ? (
+                                    "—"
+                                ) : (
+                                    <Change value={position.unrealisedEur}>
+                                        <Money>{formatEur(position.unrealisedEur, { digits: 0, signed: true })}</Money>{" "}
+                                        {formatPercent(position.unrealisedPct, { signed: true })}
+                                    </Change>
+                                )}
+                            </Stat>
+                            <Stat label="Weight">
+                                {position.weight === null ? "—" : formatPercent(position.weight)}
+                            </Stat>
+                            <Stat label="Est. dividend">
+                                {position.estimatedDividendEur ? (
+                                    <Money>{formatEur(position.estimatedDividendEur, { digits: 0 })}</Money>
+                                ) : (
+                                    "—"
+                                )}
+                            </Stat>
+                        </>
+                    ) : (
+                        <>
+                            <Stat label="Realised">
+                                <Change value={realised}>
+                                    <Money>{formatEur(realised, { digits: 0, signed: true })}</Money>
                                 </Change>
-                            )}
-                        </Stat>
-                        <Stat label="Weight">{position.weight === null ? "—" : formatPercent(position.weight)}</Stat>
-                        <Stat label="Est. dividend">
-                            {position.estimatedDividendEur ? (
-                                <Money>{formatEur(position.estimatedDividendEur, { digits: 0 })}</Money>
-                            ) : (
-                                "—"
-                            )}
-                        </Stat>
-                    </>
-                ) : (
-                    <>
-                        <Stat label="Realised">
-                            <Change value={realised}>
-                                <Money>{formatEur(realised, { digits: 0, signed: true })}</Money>
-                            </Change>
-                        </Stat>
-                        <Stat label="Held">
-                            {periods.map(({ from, to }) => (
-                                <span key={from} className="block">
-                                    {formatMonthRange(from, to)}
-                                </span>
-                            ))}
-                        </Stat>
-                    </>
-                )}
-            </dl>
+                            </Stat>
+                            <Stat label="Held">
+                                {periods.map(({ from, to }) => (
+                                    <span key={from} className="block">
+                                        {formatMonthRange(from, to)}
+                                    </span>
+                                ))}
+                            </Stat>
+                        </>
+                    )}
+                </dl>
+            )}
             {valuation && (
                 <ValuationTable
                     valuation={valuation}
@@ -279,41 +282,43 @@ export function HoldingPanel({
                     <HoldingChart name={name} currency={currency} closes={closes} trades={trades} />
                 </div>
             )}
-            <div className="flex min-h-60 flex-1 flex-col gap-2">
-                <h3 className="type-subsection">Transactions</h3>
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                    <Table size="sm">
-                        <TableHeader className="sr-only">
-                            <TableHead>Date</TableHead>
-                            <TableHead>Type</TableHead>
-                            <TableHead>Shares and price</TableHead>
-                            <TableHead>Amount</TableHead>
-                        </TableHeader>
-                        <tbody>
-                            {entries.map((entry, index) => (
-                                <TableRow key={`${entry.date}-${index}`}>
-                                    <TableCell className="text-muted-foreground">
-                                        {formatDate(entry.date)}
-                                        <span className="block text-xs">{brokers[entry.broker]}</span>
-                                    </TableCell>
-                                    <TableCell
-                                        className={`font-semibold ${entry.kind === "buy" ? "text-foreground" : "text-muted-foreground"}`}
-                                    >
-                                        {kinds[entry.kind]}
-                                    </TableCell>
-                                    <TableCell className="text-right">
-                                        {entry.shares !== null && <Money>{formatShares(entry.shares)}</Money>}
-                                        {entry.price !== null && ` × ${formatPrice(entry.price, currency)}`}
-                                    </TableCell>
-                                    <TableCell className="text-right font-bold">
-                                        {entry.eur !== null && <Money>{formatEur(entry.eur)}</Money>}
-                                    </TableCell>
-                                </TableRow>
-                            ))}
-                        </tbody>
-                    </Table>
+            {entries.length > 0 && (
+                <div className="flex min-h-60 flex-1 flex-col gap-2">
+                    <h3 className="type-subsection">Transactions</h3>
+                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                        <Table size="sm">
+                            <TableHeader className="sr-only">
+                                <TableHead>Date</TableHead>
+                                <TableHead>Type</TableHead>
+                                <TableHead>Shares and price</TableHead>
+                                <TableHead>Amount</TableHead>
+                            </TableHeader>
+                            <tbody>
+                                {entries.map((entry, index) => (
+                                    <TableRow key={`${entry.date}-${index}`}>
+                                        <TableCell className="text-muted-foreground">
+                                            {formatDate(entry.date)}
+                                            <span className="block text-xs">{brokers[entry.broker]}</span>
+                                        </TableCell>
+                                        <TableCell
+                                            className={`font-semibold ${entry.kind === "buy" ? "text-foreground" : "text-muted-foreground"}`}
+                                        >
+                                            {kinds[entry.kind]}
+                                        </TableCell>
+                                        <TableCell className="text-right">
+                                            {entry.shares !== null && <Money>{formatShares(entry.shares)}</Money>}
+                                            {entry.price !== null && ` × ${formatPrice(entry.price, currency)}`}
+                                        </TableCell>
+                                        <TableCell className="text-right font-bold">
+                                            {entry.eur !== null && <Money>{formatEur(entry.eur)}</Money>}
+                                        </TableCell>
+                                    </TableRow>
+                                ))}
+                            </tbody>
+                        </Table>
+                    </div>
                 </div>
-            </div>
+            )}
         </>
     );
     const details = (
